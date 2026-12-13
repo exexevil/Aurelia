@@ -32,19 +32,62 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses and install SDK 36.1 toolchain
+      - name: Configure Android SDK and install required packages
         shell: bash
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            SDK_ROOT="$HOME/android-sdk"
+            mkdir -p "$SDK_ROOT"
+          fi
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            elif [ -d "$SDK_ROOT/cmdline-tools" ]; then
+              SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager -perm -u+x 2>/dev/null | sort -V | tail -n 1 || true)"
+            fi
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android cmdline-tools not found; installing official commandlinetools..."
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            TMP_ZIP="$(mktemp /tmp/cmdline-tools.XXXXXX.zip)"
+            TMP_EXTRACT="$(mktemp -d /tmp/cmdline-tools-extract.XXXXXX)"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            unzip -q "$TMP_ZIP" -d "$TMP_EXTRACT"
+            mv "$TMP_EXTRACT/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$TMP_ZIP" "$TMP_EXTRACT"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          CMDLINE_BIN_DIR="$(dirname "$SDKMANAGER")"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$CMDLINE_BIN_DIR" >> "$GITHUB_PATH"
+          echo "Using Android SDK at: $SDK_ROOT"
+          echo "Using sdkmanager at: $SDKMANAGER ($("$SDKMANAGER" --version))"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          LIC_STATUS=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$LIC_STATUS" -ne 0 ]; then
+            echo "ERROR: Failed to accept Android SDK licenses (exit $LIC_STATUS)" >&2
+            exit "$LIC_STATUS"
+          fi
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platforms;android-36.1" \
             "build-tools;36.0.0"
+
+          if [ ! -d "$SDK_ROOT/platforms/android-36.1" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            echo "ERROR: Required Android SDK 36.1 platform or build-tools 36.0.0 missing after installation" >&2
+            exit 1
+          fi
 
       - name: Prepare debug signing keystore
         shell: bash
@@ -115,13 +158,12 @@ jobs:
             exit 1
           fi
           ANALYZER="$(command -v apkanalyzer || true)"
-          if [ -z "$ANALYZER" ] && [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer" ]; then
-            ANALYZER="${ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer"
-          fi
           if [ -n "$ANALYZER" ]; then
             for apk in "$APK_DIR"/*.apk; do
               echo "APK: $apk"
-              "$ANALYZER" manifest application-id "$apk" || true
+              "$ANALYZER" manifest application-id "$apk"
+              "$ANALYZER" manifest min-sdk "$apk"
+              "$ANALYZER" manifest target-sdk "$apk"
             done
           fi
 

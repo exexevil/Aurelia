@@ -15,7 +15,7 @@ Lumina is a lightweight Android offline music player built with Kotlin, Jetpack 
 
 ## GitHub Actions CI & Debug APK Automation
 
-The workflow at `.github/workflows/android-build.yml` automatically builds and publishes a downloadable Debug APK on:
+The workflow at `.github/workflows/android-build.yml` configures JDK 21 and Android `cmdline-tools` (`platforms;android-36.1` and `build-tools;36.0.0`, without the deprecated `tools` package), builds the Debug APK, and publishes it automatically on:
 
 - Pushes to `main`
 - Pull requests targeting `main`
