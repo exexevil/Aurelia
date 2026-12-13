@@ -62,11 +62,33 @@ data class AlbumGroup(
 )
 
 @Immutable
+data class ArtistGroup(
+    val name: String,
+    val albumCount: Int,
+    val tracks: List<AudioTrack>,
+)
+
+@Immutable
 data class FolderGroup(
     val path: String,
     val name: String,
     val tracks: List<AudioTrack>,
 )
+
+@Immutable
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val trackIds: List<Long>,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+enum class SeekbarStyle(val displayName: String) {
+    STANDARD("Standard"),
+    WAVEFORM("Waveform"),
+    CAPSULE("Capsule"),
+    GLOW("Liquid Glow"),
+}
 
 @Immutable
 data class AudioSettings(
@@ -75,6 +97,9 @@ data class AudioSettings(
     val preservePitch: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val seekbarStyle: SeekbarStyle = SeekbarStyle.GLOW,
+    val keepScreenOn: Boolean = false,
+    val gaplessPlayback: Boolean = true,
 ) {
     val pitchMultiplier: Float
         get() = 2.0.pow((pitchSemitones / 12.0)).toFloat().coerceIn(0.5f, 2.0f)
@@ -85,6 +110,11 @@ data class AudioSettings(
         } else {
             (pitchMultiplier * speed).coerceIn(0.25f, 4.0f)
         }
+
+    val hasNonDefaultTuning: Boolean
+        get() = kotlin.math.abs(speed - 1.0f) > 0.01f ||
+            kotlin.math.abs(pitchSemitones) > 0.05f ||
+            !preservePitch
 
     companion object {
         val SPEED_PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)

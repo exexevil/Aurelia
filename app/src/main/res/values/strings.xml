@@ -1,20 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Lumina</string>
+    <string name="app_name">Aurelia Music</string>
 
-    <!-- Navigation & Tabs -->
+    <!-- Navigation Destinations -->
+    <string name="nav_home">Home</string>
     <string name="nav_songs">Songs</string>
     <string name="nav_albums">Albums</string>
+    <string name="nav_artists">Artists</string>
+    <string name="nav_playlists">Playlists</string>
     <string name="nav_folders">Folders</string>
+    <string name="nav_favorites">Favorites</string>
+    <string name="nav_settings">Settings</string>
 
     <!-- Library & Permissions -->
-    <string name="library_subtitle_count">%1$d tracks • Local Library</string>
+    <string name="library_subtitle_count">%1$d tracks • Offline Library</string>
     <string name="search_placeholder">Search songs, artists, albums…</string>
     <string name="cd_refresh_library">Refresh music library</string>
     <string name="cd_clear_search">Clear search query</string>
     <string name="cd_back">Navigate back</string>
     <string name="permission_title">Access Your Local Music</string>
-    <string name="permission_description">Lumina plays audio files stored on your device and automatically watches for newly added, moved, or deleted tracks.</string>
+    <string name="permission_description">Aurelia Music plays audio files stored on your device and keeps your offline library synchronized automatically.</string>
     <string name="permission_grant_button">Allow Audio Access</string>
     <string name="permission_settings_button">Open App Settings</string>
     <string name="empty_library_title">No Local Audio Found</string>
@@ -27,6 +32,24 @@
     <string name="track_count_singular">1 track</string>
     <string name="track_count_plural">%1$d tracks</string>
 
+    <!-- Home, Artists, Playlists, Favorites -->
+    <string name="home_resume_title">Continue Listening</string>
+    <string name="home_recent_title">Recently Added</string>
+    <string name="home_favorites_title">Your Favorites</string>
+    <string name="home_quick_shuffle">Shuffle All</string>
+    <string name="empty_favorites_title">No Favorites Yet</string>
+    <string name="empty_favorites_description">Tap the heart icon on any track in Now Playing to keep it in your Favorites collection.</string>
+    <string name="empty_playlists_title">No Playlists Created</string>
+    <string name="empty_playlists_description">Create custom offline playlists and add your favorite songs anytime.</string>
+    <string name="create_playlist">Create Playlist</string>
+    <string name="playlist_name_hint">Playlist name</string>
+    <string name="rename_playlist">Rename Playlist</string>
+    <string name="delete_playlist">Delete Playlist</string>
+    <string name="add_to_playlist_title">Add to Playlist</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+
     <!-- Playback & Controls -->
     <string name="cd_album_artwork">Album artwork</string>
     <string name="cd_play">Play</string>
@@ -36,17 +59,61 @@
     <string name="cd_shuffle">Toggle shuffle</string>
     <string name="cd_repeat">Cycle repeat mode</string>
     <string name="cd_collapse_player">Collapse player</string>
-    <string name="cd_expand_player">Open full-screen player</string>
-    <string name="cd_audio_lab">Speed and pitch controls</string>
+    <string name="cd_expand_player">Open Now Playing</string>
+    <string name="cd_more_playback_options">More playback options</string>
+    <string name="cd_favorite_track">Toggle favorite</string>
+    <string name="cd_add_to_playlist">Add to playlist</string>
 
-    <!-- Speed & Pitch Engine -->
-    <string name="speed_pitch_title">Speed &amp; Pitch Engine</string>
+    <!-- Three-Dot Speed & Pitch Menu -->
+    <string name="menu_playback_speed">Playback Speed</string>
+    <string name="menu_pitch_engine">Pitch Engine</string>
+    <string name="menu_reset_playback">Reset Playback Adjustments</string>
     <string name="speed_label">Playback Speed</string>
     <string name="pitch_label">Pitch Shift</string>
     <string name="preserve_pitch_label">Independent Pitch Preservation</string>
-    <string name="preserve_pitch_hint">Keep pitch locked while changing speed</string>
-    <string name="reset_speed">Reset</string>
-    <string name="reset_pitch">Reset</string>
+    <string name="preserve_pitch_hint">Changing speed never alters pitch</string>
+    <string name="normal_speed">Normal Speed (1.0x)</string>
+    <string name="reset_default">Reset to Default</string>
     <string name="reset_all">Reset All</string>
     <string name="playback_error_missing">Track unavailable or moved — refreshing library</string>
+
+    <!-- Settings Categories -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Customize playback, sound, appearance, and controls</string>
+    <string name="settings_cat_playback">Playback Settings</string>
+    <string name="settings_cat_mini_player">Mini Player</string>
+    <string name="settings_cat_appearance">Appearance &amp; Personalization</string>
+    <string name="settings_cat_general">General Settings</string>
+
+    <!-- Equalizer & Audio Effects -->
+    <string name="eq_title">Equalizer &amp; Audio Effects</string>
+    <string name="eq_subtitle">Hardware multiband equalizer, bass, virtualizer &amp; balance</string>
+    <string name="eq_enable_label">Enable Equalizer</string>
+    <string name="eq_presets_label">Sound Presets</string>
+    <string name="eq_bands_label">Frequency Bands</string>
+    <string name="eq_effects_label">Spatial &amp; Output Effects</string>
+    <string name="eq_bass_boost">Bass Boost</string>
+    <string name="eq_virtualizer">Virtualizer</string>
+    <string name="eq_preamp">Preamp Gain</string>
+    <string name="eq_balance">Stereo Balance</string>
+    <string name="eq_save_preset">Save Custom Preset</string>
+    <string name="eq_reset_effects">Reset Audio Effects</string>
+
+    <!-- Mini Player Customization -->
+    <string name="mini_player_custom_title">Customize Mini Player</string>
+    <string name="mini_player_custom_subtitle">Live preview, presets, layout, artwork &amp; animations</string>
+    <string name="live_preview_label">Live Preview</string>
+    <string name="apply_changes">Apply Changes</string>
+    <string name="reset_to_default">Reset to Default</string>
+
+    <!-- Navigation Customization -->
+    <string name="nav_custom_title">Customize Navigation</string>
+    <string name="nav_custom_subtitle">Reorder tabs, toggle destinations, choose icons &amp; labels</string>
+
+    <!-- App Icon Gallery -->
+    <string name="app_icon_title">Application Icon</string>
+    <string name="app_icon_subtitle">Select built-in AI icons or crop your own image</string>
+    <string name="restore_original_icon">Restore Original Icon</string>
+    <string name="import_gallery_image">Import From Gallery</string>
+    <string name="pin_custom_shortcut">Pin Custom Icon Shortcut</string>
 </resources>

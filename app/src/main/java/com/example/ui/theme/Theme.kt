@@ -36,100 +36,102 @@ data class LiquidGlassPalette(
 
 private val DarkGlassPalette = LiquidGlassPalette(
     isDark = true,
-    backdropTop = Color(0xFF060A17),
-    backdropBottom = Color(0xFF0D1528),
-    orbPrimary = Color(0xFF0891B2),
-    orbSecondary = Color(0xFF4F46E5),
-    orbAccent = Color(0xFF0EA5E9),
+    backdropTop = ObsidianDeep,
+    backdropBottom = Color(0xFF141024),
+    orbPrimary = Color(0xFF6D4AFF),
+    orbSecondary = Color(0xFF38BDF8),
+    orbAccent = Color(0xFFB9A4FF),
     glassFillTop = Color(0x28FFFFFF),
-    glassFillBottom = Color(0x12FFFFFF),
-    glassElevatedTop = Color(0x3CFFFFFF),
-    glassElevatedBottom = Color(0x1CFFFFFF),
-    glassBorderHighlight = Color(0x5CE0F2FE),
-    glassBorderSubtle = Color(0x1CFFFFFF),
-    innerSheen = Color(0x20FFFFFF),
-    activePillTop = Color(0x4C67E8F9),
-    activePillBottom = Color(0x26818CF8),
-    activePillGlow = Color(0x3D67E8F9),
+    glassFillBottom = Color(0x141A152B),
+    glassElevatedTop = Color(0x3B2B2344),
+    glassElevatedBottom = Color(0x24161326),
+    glassBorderHighlight = Color(0x66D6CBFF),
+    glassBorderSubtle = Color(0x24FFFFFF),
+    innerSheen = Color(0x28FFFFFF),
+    activePillTop = Color(0x5EB9A4FF),
+    activePillBottom = Color(0x3867E8F9),
+    activePillGlow = Color(0x45B9A4FF),
 )
 
 private val LightGlassPalette = LiquidGlassPalette(
     isDark = false,
-    backdropTop = Color(0xFFEAF2FC),
-    backdropBottom = Color(0xFFD6E5F8),
-    orbPrimary = Color(0xFF38BDF8),
-    orbSecondary = Color(0xFF818CF8),
-    orbAccent = Color(0xFF67E8F9),
+    backdropTop = PearlBackground,
+    backdropBottom = Color(0xFFE4DDF7),
+    orbPrimary = Color(0xFF8B5CF6),
+    orbSecondary = Color(0xFF38BDF8),
+    orbAccent = Color(0xFFC084FC),
     glassFillTop = Color(0xCCFFFFFF),
-    glassFillBottom = Color(0x88F8FAFC),
-    glassElevatedTop = Color(0xEBFFFFFF),
-    glassElevatedBottom = Color(0xB8F1F5F9),
+    glassFillBottom = Color(0x94F4F0FF),
+    glassElevatedTop = Color(0xEEFFFFFF),
+    glassElevatedBottom = Color(0xC8EEE8FF),
     glassBorderHighlight = Color(0xFFFFFFFF),
-    glassBorderSubtle = Color(0x3D94A3B8),
-    innerSheen = Color(0x66FFFFFF),
-    activePillTop = Color(0x4D38BDF8),
-    activePillBottom = Color(0x2B4F46E5),
-    activePillGlow = Color(0x330284C7),
+    glassBorderSubtle = Color(0x3D6D4AFF),
+    innerSheen = Color(0x70FFFFFF),
+    activePillTop = Color(0x428B5CF6),
+    activePillBottom = Color(0x2B0284C7),
+    activePillGlow = Color(0x335B3CE6),
 )
 
 val LocalLiquidGlassPalette = staticCompositionLocalOf { DarkGlassPalette }
 
 private val DarkColorScheme = darkColorScheme(
-    primary = IceCyan,
+    primary = AureliaViolet,
     onPrimary = ObsidianDeep,
-    primaryContainer = Color(0xFF134E6F),
+    primaryContainer = AureliaPlum,
     onPrimaryContainer = PearlWhite,
-    secondary = IridescentIndigo,
+    secondary = AureliaCyan,
     onSecondary = ObsidianDeep,
-    secondaryContainer = Color(0xFF1E2949),
+    secondaryContainer = Color(0xFF1A283A),
     onSecondaryContainer = PearlWhite,
-    tertiary = GlacialBlue,
+    tertiary = AureliaRose,
     background = ObsidianDeep,
     onBackground = PearlWhite,
     surface = ObsidianSurface,
     onSurface = PearlWhite,
     surfaceVariant = ObsidianElevated,
     onSurfaceVariant = MistSlate,
-    outline = Color(0x33FFFFFF),
+    outline = Color(0x38D6CBFF),
     error = SoftErrorDark,
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = OceanCyan,
+    primary = DeepIris,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD8F0FE),
+    primaryContainer = Color(0xFFE5DEFF),
     onPrimaryContainer = InkDark,
-    secondary = PrismViolet,
+    secondary = OceanCyan,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0E7FF),
+    secondaryContainer = Color(0xFFD8F0FE),
     onSecondaryContainer = InkDark,
-    tertiary = DeepSapphire,
+    tertiary = RoyalViolet,
     background = PearlBackground,
     onBackground = InkDark,
     surface = PearlSurface,
     onSurface = InkDark,
     surfaceVariant = PearlElevated,
     onSurfaceVariant = SlateMuted,
-    outline = Color(0x3364748B),
+    outline = Color(0x385B3CE6),
     error = SoftErrorLight,
 )
 
 @Composable
 fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    darkTheme: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val systemDark = isSystemInDarkTheme()
+    val useDark = darkTheme || systemDark
     val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkColorScheme
+        useDark -> DarkColorScheme
         else -> LightColorScheme
     }
 
-    val glassPalette = if (darkTheme) DarkGlassPalette else LightGlassPalette
+    val glassPalette = if (useDark) DarkGlassPalette else LightGlassPalette
 
     CompositionLocalProvider(LocalLiquidGlassPalette provides glassPalette) {
         MaterialTheme(

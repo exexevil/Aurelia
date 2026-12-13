@@ -1,6 +1,6 @@
 {
-  "name": "Lumina",
-  "description": "Offline local music player with real-time speed and pitch control, finger-following gestures, and a Liquid Glass interface.",
+  "name": "Aurelia Music",
+  "description": "Offline Android music player with three-dot Speed & Pitch Engine, built-in Equalizer & audio effects, Mini Player customization, Navigation editor, and custom launcher icon gallery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

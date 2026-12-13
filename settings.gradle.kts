@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Lumina"
+rootProject.name = "AureliaMusic"
 
 include(":app")

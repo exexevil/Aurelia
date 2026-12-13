@@ -1,12 +1,14 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -19,6 +21,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -31,7 +35,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
@@ -44,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -58,15 +60,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.MusicLibraryRepository
 import com.example.data.createLuminaImageLoader
-import com.example.ui.LibraryTab
+import com.example.model.MiniEntryAnimation
+import com.example.model.NavDestination
 import com.example.ui.MusicViewModel
+import com.example.ui.SettingsSubPage
+import com.example.ui.components.AureliaNavBar
+import com.example.ui.components.ConfigurableMiniPlayer
 import com.example.ui.components.FullScreenPlayerSheet
 import com.example.ui.components.LiquidGlassAmbientBackdrop
-import com.example.ui.components.LiquidGlassBottomBar
-import com.example.ui.components.MiniPlayerBar
-import com.example.ui.screens.LibraryScreenContent
+import com.example.ui.screens.MainAppViewport
 import com.example.ui.theme.MyApplicationTheme
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -77,15 +80,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MyApplicationTheme {
-                LuminaApp(viewModel = musicViewModel)
+            MyApplicationTheme(darkTheme = true, dynamicColor = false) {
+                AureliaApp(viewModel = musicViewModel)
             }
         }
     }
 }
 
 @Composable
-fun LuminaApp(viewModel: MusicViewModel) {
+fun AureliaApp(viewModel: MusicViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -95,7 +98,7 @@ fun LuminaApp(viewModel: MusicViewModel) {
     val audioPermission = remember { MusicLibraryRepository.requiredAudioPermission() }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* Media notification remains optional if user denies */ }
+    ) { /* Media notification remains optional */ }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -118,6 +121,16 @@ fun LuminaApp(viewModel: MusicViewModel) {
         }
     }
 
+    // Apply keepScreenOn preference to current Activity window
+    LaunchedEffect(uiState.settings.keepScreenOn) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        if (uiState.settings.keepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -125,9 +138,7 @@ fun LuminaApp(viewModel: MusicViewModel) {
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -137,42 +148,32 @@ fun LuminaApp(viewModel: MusicViewModel) {
         viewModel.clearStatusMessage()
     }
 
-    val pagerState = rememberPagerState(
-        initialPage = uiState.selectedTab.ordinal,
-        pageCount = { LibraryTab.entries.size }
-    )
-
-    // Keep ViewModel selectedTab synced when user swipes the pager
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }
-            .distinctUntilChanged()
-            .collect { page ->
-                val tab = LibraryTab.entries[page]
-                if (tab != uiState.selectedTab) {
-                    viewModel.selectTab(tab)
-                }
-            }
-    }
-
     val expandProgress = remember { Animatable(0f) }
 
-    // Collapse player cleanly if queue clears
     LaunchedEffect(uiState.currentTrack) {
         if (uiState.currentTrack == null && expandProgress.value > 0f) {
             expandProgress.animateTo(0f)
         }
     }
 
+    val inSettingsSubPage = uiState.activeDestination == NavDestination.SETTINGS &&
+        uiState.settingsSubPage != SettingsSubPage.ROOT
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val dragHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
         val progress = expandProgress.value.coerceIn(0f, 1f)
         val hasActiveTrack = uiState.currentTrack != null
-        val bottomPadding = if (hasActiveTrack) 174.dp else 96.dp
+        val miniBarAllowance = if (hasActiveTrack && !inSettingsSubPage) {
+            (uiState.miniPlayerConfig.heightDp + uiState.miniPlayerConfig.bottomSpacingDp).dp
+        } else 0.dp
+        val navBarAllowance = if (!inSettingsSubPage) {
+            (uiState.navConfig.barHeightDp + 24).dp
+        } else 0.dp
+        val bottomPadding = miniBarAllowance + navBarAllowance + 12.dp
 
         LiquidGlassAmbientBackdrop(isPlaying = uiState.playback.isPlaying)
 
-        // Main Library Viewport (scales softly as player expands)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -183,116 +184,93 @@ fun LuminaApp(viewModel: MusicViewModel) {
                     alpha = 1f - (0.28f * progress)
                 }
         ) {
-            LibraryScreenContent(
+            MainAppViewport(
                 uiState = uiState,
-                pagerState = pagerState,
+                viewModel = viewModel,
                 imageLoader = imageLoader,
                 bottomContentPadding = bottomPadding,
-                onSearchQueryChange = viewModel::updateSearchQuery,
-                onRefresh = viewModel::refreshLibraryManual,
                 onRequestPermission = { audioPermissionLauncher.launch(audioPermission) },
-                onOpenSettings = {
+                onOpenSystemSettings = {
                     val intent = Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", context.packageName, null)
                     )
                     context.startActivity(intent)
-                },
-                onTrackClick = { track, queue ->
-                    viewModel.playTrack(track, queue)
-                },
-                onAlbumClick = viewModel::openAlbum,
-                onFolderClick = viewModel::openFolder,
-                onBackFromDetail = { viewModel.navigateBackInLibrary() }
+                }
             )
         }
 
-        // Bottom Dock: Mini-Player + Finger-Following Liquid Glass Navigation Bar
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .graphicsLayer {
-                    val dockAlpha = (1f - progress * 2.4f).coerceIn(0f, 1f)
-                    alpha = dockAlpha
-                    translationY = progress * 60f
-                },
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            AnimatedVisibility(
-                visible = hasActiveTrack,
-                enter = slideInVertically { it / 2 } + fadeIn(),
-                exit = slideOutVertically { it / 2 } + fadeOut()
+        // Bottom Dock: Customizable Mini Player + Customizable Navigation Bar
+        if (!inSettingsSubPage) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = (1f - progress * 2.4f).coerceIn(0f, 1f)
+                        translationY = progress * 60f
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                uiState.currentTrack?.let { activeTrack ->
-                    MiniPlayerBar(
-                        track = activeTrack,
-                        playback = uiState.playback,
-                        settings = uiState.settings,
-                        imageLoader = imageLoader,
-                        expandProgress = expandProgress,
-                        dragHeightPx = dragHeightPx,
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSkipNext = viewModel::skipToNext,
-                        onSkipPrevious = viewModel::skipToPrevious,
-                        onExpandRequest = {
-                            scope.launch {
-                                expandProgress.animateTo(
-                                    1f,
-                                    spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                )
-                            }
-                        },
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
+                val enterTransition = when (uiState.miniPlayerConfig.entryAnimation) {
+                    MiniEntryAnimation.SLIDE -> slideInVertically { it / 2 } + fadeIn()
+                    MiniEntryAnimation.FADE -> fadeIn()
+                    MiniEntryAnimation.SCALE -> scaleIn(initialScale = 0.9f) + fadeIn()
                 }
-            }
+                val exitTransition = when (uiState.miniPlayerConfig.entryAnimation) {
+                    MiniEntryAnimation.SLIDE -> slideOutVertically { it / 2 } + fadeOut()
+                    MiniEntryAnimation.FADE -> fadeOut()
+                    MiniEntryAnimation.SCALE -> scaleOut(targetScale = 0.9f) + fadeOut()
+                }
 
-            LiquidGlassBottomBar(
-                selectedTab = uiState.selectedTab,
-                pagerPositionFraction = pagerState.currentPage + pagerState.currentPageOffsetFraction,
-                onTabSelected = { tab ->
-                    viewModel.selectTab(tab)
-                    scope.launch {
-                        pagerState.animateScrollToPage(
-                            page = tab.ordinal,
-                            animationSpec = spring(
-                                dampingRatio = 0.88f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        )
-                    }
-                },
-                onScrubFraction = { fraction ->
-                    val page = fraction.toInt().coerceIn(0, LibraryTab.entries.lastIndex)
-                    val offset = (fraction - page).coerceIn(-0.5f, 0.5f)
-                    scope.launch {
-                        pagerState.scrollToPage(page, offset)
-                    }
-                },
-                onScrubEnd = { targetTab ->
-                    viewModel.selectTab(targetTab)
-                    scope.launch {
-                        pagerState.animateScrollToPage(
-                            page = targetTab.ordinal,
-                            animationSpec = spring(
-                                dampingRatio = 0.85f,
-                                stiffness = Spring.StiffnessMedium
-                            )
+                AnimatedVisibility(
+                    visible = hasActiveTrack,
+                    enter = enterTransition,
+                    exit = exitTransition
+                ) {
+                    uiState.currentTrack?.let { activeTrack ->
+                        ConfigurableMiniPlayer(
+                            track = activeTrack,
+                            playback = uiState.playback,
+                            settings = uiState.settings,
+                            config = uiState.miniPlayerConfig,
+                            imageLoader = imageLoader,
+                            expandProgress = expandProgress,
+                            dragHeightPx = dragHeightPx,
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSkipNext = viewModel::skipToNext,
+                            onSkipPrevious = viewModel::skipToPrevious,
+                            onExpandRequest = {
+                                scope.launch {
+                                    expandProgress.animateTo(
+                                        1f,
+                                        spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    )
+                                }
+                            }
                         )
                     }
                 }
-            )
+
+                AureliaNavBar(
+                    navConfig = uiState.navConfig,
+                    selectedDestination = uiState.activeDestination,
+                    onDestinationSelected = viewModel::selectDestination
+                )
+            }
         }
 
-        // Continuous Full-Screen Player Sheet
+        // Full-Screen Now Playing Sheet
         val currentTrack = uiState.currentTrack
         if (currentTrack != null && progress > 0.005f) {
             FullScreenPlayerSheet(
                 track = currentTrack,
+                isFavorite = uiState.favoriteIds.contains(currentTrack.id),
+                playlists = uiState.playlists,
+                eqEnabled = uiState.equalizer.enabled,
                 playback = uiState.playback,
                 settings = uiState.settings,
                 imageLoader = imageLoader,
@@ -301,10 +279,7 @@ fun LuminaApp(viewModel: MusicViewModel) {
                     scope.launch {
                         expandProgress.animateTo(
                             0f,
-                            spring(
-                                dampingRatio = 0.86f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                            spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
                         )
                     }
                 },
@@ -314,6 +289,15 @@ fun LuminaApp(viewModel: MusicViewModel) {
                 onSkipPrevious = viewModel::skipToPrevious,
                 onToggleShuffle = viewModel::toggleShuffle,
                 onCycleRepeat = viewModel::cycleRepeatMode,
+                onToggleFavorite = { viewModel.toggleFavorite(currentTrack.id) },
+                onAddToPlaylist = { pid -> viewModel.addTrackToPlaylist(pid, currentTrack.id) },
+                onCreatePlaylistWithTrack = { name -> viewModel.createPlaylist(name, currentTrack.id) },
+                onOpenEqualizer = {
+                    scope.launch {
+                        expandProgress.animateTo(0f)
+                        viewModel.openSettingsSubPage(SettingsSubPage.EQUALIZER)
+                    }
+                },
                 onSpeedChange = viewModel::setSpeed,
                 onPitchSemitonesChange = viewModel::setPitchSemitones,
                 onPreservePitchChange = viewModel::setPreservePitch,

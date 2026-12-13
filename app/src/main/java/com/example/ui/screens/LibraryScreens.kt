@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -38,8 +39,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -81,49 +80,51 @@ import com.example.R
 import com.example.model.AlbumGroup
 import com.example.model.AudioTrack
 import com.example.model.FolderGroup
-import com.example.ui.LibraryTab
+import com.example.model.NavDestination
 import com.example.ui.MusicUiState
+import com.example.ui.MusicViewModel
+import com.example.ui.SettingsSubPage
 import com.example.ui.components.PlayingPulseIndicator
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.liquidGlassSurface
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreenContent(
+fun MainAppViewport(
     uiState: MusicUiState,
-    pagerState: PagerState,
+    viewModel: MusicViewModel,
     imageLoader: ImageLoader,
     bottomContentPadding: Dp,
-    onSearchQueryChange: (String) -> Unit,
-    onRefresh: () -> Unit,
     onRequestPermission: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
-    onAlbumClick: (Long) -> Unit,
-    onFolderClick: (String) -> Unit,
-    onBackFromDetail: () -> Unit,
+    onOpenSystemSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isSettingsRoot = uiState.activeDestination == NavDestination.SETTINGS
+    val inSettingsSubPage = isSettingsRoot && uiState.settingsSubPage != SettingsSubPage.ROOT
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        LibraryHeader(
-            trackCount = uiState.allTracks.size,
-            isScanning = uiState.isScanning,
-            searchQuery = uiState.searchQuery,
-            showSearch = uiState.hasPermission && uiState.allTracks.isNotEmpty(),
-            onSearchQueryChange = onSearchQueryChange,
-            onRefresh = onRefresh
-        )
+        if (!isSettingsRoot) {
+            LibraryHeader(
+                trackCount = uiState.allTracks.size,
+                isScanning = uiState.isScanning,
+                searchQuery = uiState.searchQuery,
+                showSearch = uiState.hasPermission &&
+                    uiState.allTracks.isNotEmpty() &&
+                    uiState.activeDestination == NavDestination.SONGS,
+                onSearchQueryChange = viewModel::updateSearchQuery,
+                onRefresh = viewModel::refreshLibraryManual
+            )
+        }
 
-        if (!uiState.hasPermission) {
+        if (!uiState.hasPermission && !isSettingsRoot) {
             PermissionPromptCard(
                 onRequestPermission = onRequestPermission,
-                onOpenSettings = onOpenSettings,
+                onOpenSettings = onOpenSystemSettings,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 20.dp)
@@ -132,70 +133,114 @@ fun LibraryScreenContent(
             return@Column
         }
 
-        PullToRefreshBox(
-            isRefreshing = uiState.isScanning,
-            onRefresh = onRefresh,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1
-            ) { pageIndex ->
-                val tab = LibraryTab.entries[pageIndex]
-                val pageOffset = ((pagerState.currentPage - pageIndex) +
-                    pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
-                val absOffset = abs(pageOffset)
+        if (isSettingsRoot) {
+            SettingsRouter(
+                uiState = uiState,
+                viewModel = viewModel,
+                imageLoader = imageLoader,
+                bottomContentPadding = if (inSettingsSubPage) 24.dp else bottomContentPadding,
+                onOpenSystemSettings = onOpenSystemSettings,
+            )
+        } else {
+            PullToRefreshBox(
+                isRefreshing = uiState.isScanning,
+                onRefresh = viewModel::refreshLibraryManual,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Crossfade(
+                    targetState = uiState.activeDestination,
+                    animationSpec = tween(200),
+                    label = "destination_crossfade"
+                ) { destination ->
+                    when (destination) {
+                        NavDestination.HOME -> HomeDestinationPage(
+                            allTracks = uiState.allTracks,
+                            favoriteTracks = uiState.favoriteTracks,
+                            currentTrack = uiState.currentTrack,
+                            isPlaying = uiState.playback.isPlaying,
+                            imageLoader = imageLoader,
+                            bottomContentPadding = bottomContentPadding,
+                            onTrackClick = viewModel::playTrack,
+                            onShuffleAll = viewModel::shuffleAllAndPlay,
+                            onRefresh = viewModel::refreshLibraryManual
+                        )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = 1f - absOffset * 0.25f
-                            val scale = 1f - absOffset * 0.03f
-                            scaleX = scale
-                            scaleY = scale
-                        }
-                ) {
-                    when (tab) {
-                        LibraryTab.SONGS -> SongsListPage(
+                        NavDestination.SONGS -> SongsListPage(
                             tracks = uiState.filteredTracks,
                             allTrackCount = uiState.allTracks.size,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
-                            onTrackClick = { track ->
-                                onTrackClick(track, uiState.filteredTracks)
-                            },
-                            onRefresh = onRefresh,
+                            onTrackClick = { track -> viewModel.playTrack(track, uiState.filteredTracks) },
+                            onRefresh = viewModel::refreshLibraryManual
                         )
 
-                        LibraryTab.ALBUMS -> AlbumsTabPage(
+                        NavDestination.ALBUMS -> AlbumsTabPage(
                             albums = uiState.albums,
                             selectedAlbumId = uiState.selectedAlbumId,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
-                            onAlbumClick = onAlbumClick,
-                            onBackFromDetail = onBackFromDetail,
-                            onTrackClick = onTrackClick,
-                            onRefresh = onRefresh,
+                            onAlbumClick = viewModel::openAlbum,
+                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onTrackClick = viewModel::playTrack,
+                            onRefresh = viewModel::refreshLibraryManual
                         )
 
-                        LibraryTab.FOLDERS -> FoldersTabPage(
+                        NavDestination.ARTISTS -> ArtistsDestinationPage(
+                            artists = uiState.artists,
+                            selectedArtistName = uiState.selectedArtistName,
+                            currentTrackId = uiState.currentTrack?.id,
+                            isPlaying = uiState.playback.isPlaying,
+                            imageLoader = imageLoader,
+                            bottomContentPadding = bottomContentPadding,
+                            onArtistClick = viewModel::openArtist,
+                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onTrackClick = viewModel::playTrack,
+                            onRefresh = viewModel::refreshLibraryManual
+                        )
+
+                        NavDestination.PLAYLISTS -> PlaylistsDestinationPage(
+                            playlists = uiState.playlists,
+                            allTracks = uiState.allTracks,
+                            selectedPlaylistId = uiState.selectedPlaylistId,
+                            currentTrackId = uiState.currentTrack?.id,
+                            isPlaying = uiState.playback.isPlaying,
+                            imageLoader = imageLoader,
+                            bottomContentPadding = bottomContentPadding,
+                            onSelectPlaylist = viewModel::openPlaylist,
+                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+                            onRenamePlaylist = viewModel::renamePlaylist,
+                            onDeletePlaylist = viewModel::deletePlaylist,
+                            onTrackClick = viewModel::playTrack
+                        )
+
+                        NavDestination.FOLDERS -> FoldersTabPage(
                             folders = uiState.folders,
                             selectedFolderPath = uiState.selectedFolderPath,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
-                            onFolderClick = onFolderClick,
-                            onBackFromDetail = onBackFromDetail,
-                            onTrackClick = onTrackClick,
-                            onRefresh = onRefresh,
+                            onFolderClick = viewModel::openFolder,
+                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onTrackClick = viewModel::playTrack,
+                            onRefresh = viewModel::refreshLibraryManual
                         )
+
+                        NavDestination.FAVORITES -> FavoritesDestinationPage(
+                            favoriteTracks = uiState.favoriteTracks,
+                            currentTrackId = uiState.currentTrack?.id,
+                            isPlaying = uiState.playback.isPlaying,
+                            imageLoader = imageLoader,
+                            bottomContentPadding = bottomContentPadding,
+                            onTrackClick = viewModel::playTrack
+                        )
+
+                        NavDestination.SETTINGS -> Unit
                     }
                 }
             }
@@ -226,7 +271,7 @@ private fun LibraryHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = 20.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -260,15 +305,13 @@ private fun LibraryHeader(
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .size(22.dp)
-                        .graphicsLayer {
-                            rotationZ = if (isScanning) rotation else 0f
-                        }
+                        .graphicsLayer { rotationZ = if (isScanning) rotation else 0f }
                 )
             }
         }
 
         if (showSearch) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -354,19 +397,10 @@ private fun SongsListPage(
         modifier = Modifier
             .fillMaxSize()
             .testTag("songs_list"),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 4.dp,
-            bottom = bottomContentPadding
-        ),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(
-            items = tracks,
-            key = { it.id },
-            contentType = { "track_row" }
-        ) { track ->
+        items(items = tracks, key = { it.id }, contentType = { "track_row" }) { track ->
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
@@ -392,23 +426,16 @@ private fun AlbumsTabPage(
     onRefresh: () -> Unit,
 ) {
     val selectedAlbum = albums.firstOrNull { it.albumId == selectedAlbumId }
-
-    if (selectedAlbum != null) {
-        BackHandler(onBack = onBackFromDetail)
-    }
+    if (selectedAlbum != null) BackHandler(onBack = onBackFromDetail)
 
     AnimatedContent(
         targetState = selectedAlbum,
         transitionSpec = {
             if (targetState != null) {
-                (slideInHorizontally(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                ) { it / 3 } + fadeIn(tween(220))) togetherWith
+                (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn(tween(220))) togetherWith
                     (slideOutHorizontally { -it / 4 } + fadeOut(tween(180)))
             } else {
-                (slideInHorizontally(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                ) { -it / 3 } + fadeIn(tween(220))) togetherWith
+                (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 3 } + fadeIn(tween(220))) togetherWith
                     (slideOutHorizontally { it / 4 } + fadeOut(tween(180)))
             }
         },
@@ -430,19 +457,11 @@ private fun AlbumsTabPage(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("albums_grid"),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 4.dp,
-                        bottom = bottomContentPadding
-                    ),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(
-                        items = albums,
-                        key = { it.albumId }
-                    ) { group ->
+                    items(items = albums, key = { it.albumId }) { group ->
                         AlbumGridCard(
                             album = group,
                             imageLoader = imageLoader,
@@ -462,9 +481,7 @@ private fun AlbumsTabPage(
                 bottomContentPadding = bottomContentPadding,
                 onBack = onBackFromDetail,
                 onTrackClick = { track -> onTrackClick(track, album.tracks) },
-                onPlayAll = {
-                    album.tracks.firstOrNull()?.let { onTrackClick(it, album.tracks) }
-                }
+                onPlayAll = { album.tracks.firstOrNull()?.let { onTrackClick(it, album.tracks) } }
             )
         }
     }
@@ -484,23 +501,16 @@ private fun FoldersTabPage(
     onRefresh: () -> Unit,
 ) {
     val selectedFolder = folders.firstOrNull { it.path == selectedFolderPath }
-
-    if (selectedFolder != null) {
-        BackHandler(onBack = onBackFromDetail)
-    }
+    if (selectedFolder != null) BackHandler(onBack = onBackFromDetail)
 
     AnimatedContent(
         targetState = selectedFolder,
         transitionSpec = {
             if (targetState != null) {
-                (slideInHorizontally(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                ) { it / 3 } + fadeIn(tween(220))) togetherWith
+                (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn(tween(220))) togetherWith
                     (slideOutHorizontally { -it / 4 } + fadeOut(tween(180)))
             } else {
-                (slideInHorizontally(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                ) { -it / 3 } + fadeIn(tween(220))) togetherWith
+                (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 3 } + fadeIn(tween(220))) togetherWith
                     (slideOutHorizontally { it / 4 } + fadeOut(tween(180)))
             }
         },
@@ -521,22 +531,11 @@ private fun FoldersTabPage(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("folders_list"),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 4.dp,
-                        bottom = bottomContentPadding
-                    ),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(
-                        items = folders,
-                        key = { it.path }
-                    ) { group ->
-                        FolderRowCard(
-                            folder = group,
-                            onClick = { onFolderClick(group.path) }
-                        )
+                    items(items = folders, key = { it.path }) { group ->
+                        FolderRowCard(folder = group, onClick = { onFolderClick(group.path) })
                     }
                 }
             }
@@ -551,16 +550,14 @@ private fun FoldersTabPage(
                 bottomContentPadding = bottomContentPadding,
                 onBack = onBackFromDetail,
                 onTrackClick = { track -> onTrackClick(track, folder.tracks) },
-                onPlayAll = {
-                    folder.tracks.firstOrNull()?.let { onTrackClick(it, folder.tracks) }
-                }
+                onPlayAll = { folder.tracks.firstOrNull()?.let { onTrackClick(it, folder.tracks) } }
             )
         }
     }
 }
 
 @Composable
-private fun DetailTrackList(
+fun DetailTrackList(
     title: String,
     subtitle: String,
     tracks: List<AudioTrack>,
@@ -574,12 +571,7 @@ private fun DetailTrackList(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 4.dp,
-            bottom = bottomContentPadding
-        ),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
@@ -638,11 +630,7 @@ private fun DetailTrackList(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        items(
-            items = tracks,
-            key = { it.id },
-            contentType = { "detail_track_row" }
-        ) { track ->
+        items(items = tracks, key = { it.id }, contentType = { "detail_track_row" }) { track ->
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
@@ -655,7 +643,7 @@ private fun DetailTrackList(
 }
 
 @Composable
-private fun TrackRowCard(
+fun TrackRowCard(
     track: AudioTrack,
     isActive: Boolean,
     isPlaying: Boolean,
@@ -706,16 +694,13 @@ private fun TrackRowCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "${track.artist} • ${track.album}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-            }
+            Text(
+                text = "${track.artist} • ${track.album}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         Spacer(modifier = Modifier.width(10.dp))
@@ -814,9 +799,7 @@ private fun FolderRowCard(
                 modifier = Modifier.size(22.dp)
             )
         }
-
         Spacer(modifier = Modifier.width(14.dp))
-
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = folder.name,
@@ -833,9 +816,7 @@ private fun FolderRowCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
-
         Spacer(modifier = Modifier.width(10.dp))
-
         Text(
             text = trackCountLabel(folder.tracks.size),
             style = MaterialTheme.typography.labelSmall,
@@ -919,7 +900,7 @@ private fun PermissionPromptCard(
 }
 
 @Composable
-private fun EmptyLibraryCard(
+fun EmptyLibraryCard(
     isSearchEmpty: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
@@ -986,7 +967,7 @@ private fun EmptyLibraryCard(
 }
 
 @Composable
-private fun trackCountLabel(count: Int): String {
+fun trackCountLabel(count: Int): String {
     return if (count == 1) {
         stringResource(R.string.track_count_singular)
     } else {

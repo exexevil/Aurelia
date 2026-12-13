@@ -1,18 +1,36 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import com.example.data.AppIconManager
 import com.example.data.AudioSettingsRepository
 import com.example.data.MusicLibraryRepository
 import com.example.model.AlbumGroup
+import com.example.model.AppIconCatalog
+import com.example.model.AppIconConfig
+import com.example.model.ArtistGroup
 import com.example.model.AudioSettings
 import com.example.model.AudioTrack
+import com.example.model.BuiltInEqPresets
+import com.example.model.CustomEqPreset
+import com.example.model.EqualizerSettings
 import com.example.model.FolderGroup
+import com.example.model.HardwareEqCapabilities
+import com.example.model.MiniPlayerConfig
+import com.example.model.MiniPlayerPreset
+import com.example.model.NavConfig
+import com.example.model.NavDestination
+import com.example.model.SeekbarStyle
+import com.example.model.UserPlaylist
+import com.example.playback.AudioEffectsBridge
 import com.example.playback.PlaybackController
 import com.example.playback.PlaybackStateSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,11 +38,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 
-enum class LibraryTab {
-    SONGS,
-    ALBUMS,
-    FOLDERS,
+enum class SettingsSubPage {
+    ROOT,
+    EQUALIZER,
+    MINI_PLAYER,
+    NAVIGATION,
+    APP_ICON,
 }
 
 @Immutable
@@ -32,23 +54,70 @@ data class MusicUiState(
     val hasPermission: Boolean = false,
     val isScanning: Boolean = false,
     val searchQuery: String = "",
-    val selectedTab: LibraryTab = LibraryTab.SONGS,
+    val activeDestination: NavDestination = NavDestination.SONGS,
+    val settingsSubPage: SettingsSubPage = SettingsSubPage.ROOT,
     val selectedAlbumId: Long? = null,
+    val selectedArtistName: String? = null,
     val selectedFolderPath: String? = null,
+    val selectedPlaylistId: String? = null,
     val allTracks: List<AudioTrack> = emptyList(),
     val filteredTracks: List<AudioTrack> = emptyList(),
     val albums: List<AlbumGroup> = emptyList(),
+    val artists: List<ArtistGroup> = emptyList(),
     val folders: List<FolderGroup> = emptyList(),
+    val favoriteIds: Set<Long> = emptySet(),
+    val favoriteTracks: List<AudioTrack> = emptyList(),
+    val playlists: List<UserPlaylist> = emptyList(),
     val currentTrack: AudioTrack? = null,
     val playback: PlaybackStateSnapshot = PlaybackStateSnapshot(),
     val settings: AudioSettings = AudioSettings(),
+    val equalizer: EqualizerSettings = EqualizerSettings(),
+    val eqCapabilities: HardwareEqCapabilities = HardwareEqCapabilities(),
+    val miniPlayerConfig: MiniPlayerConfig = MiniPlayerConfig(),
+    val navConfig: NavConfig = NavConfig(),
+    val appIconConfig: AppIconConfig = AppIconConfig(),
     val statusMessage: String? = null,
+)
+
+private data class TransientUiState(
+    val hasPermission: Boolean = false,
+    val searchQuery: String = "",
+    val activeDestination: NavDestination = NavDestination.SONGS,
+    val settingsSubPage: SettingsSubPage = SettingsSubPage.ROOT,
+    val selectedAlbumId: Long? = null,
+    val selectedArtistName: String? = null,
+    val selectedFolderPath: String? = null,
+    val selectedPlaylistId: String? = null,
+    val statusMessage: String? = null,
+)
+
+private data class LibraryCoreBundle(
+    val transient: TransientUiState,
+    val tracks: List<AudioTrack>,
+    val isScanning: Boolean,
+    val playback: PlaybackStateSnapshot,
+    val settings: AudioSettings,
+)
+
+private data class CustomizationBundle(
+    val equalizer: EqualizerSettings,
+    val capabilities: HardwareEqCapabilities,
+    val miniPlayer: MiniPlayerConfig,
+    val navConfig: NavConfig,
+    val appIconConfig: AppIconConfig,
+)
+
+private data class UserCollectionsBundle(
+    val favoriteIds: Set<Long>,
+    val playlists: List<UserPlaylist>,
 )
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val libraryRepository = MusicLibraryRepository(application)
     private val settingsRepository = AudioSettingsRepository(application)
+    val appIconManager = AppIconManager(application)
+
     private val playbackController = PlaybackController(application) { errorMessage ->
         _transientState.update { it.copy(statusMessage = errorMessage) }
         viewModelScope.launch {
@@ -56,26 +125,44 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private data class TransientUiState(
-        val hasPermission: Boolean = false,
-        val searchQuery: String = "",
-        val selectedTab: LibraryTab = LibraryTab.SONGS,
-        val selectedAlbumId: Long? = null,
-        val selectedFolderPath: String? = null,
-        val statusMessage: String? = null,
-    )
-
     private val _transientState = MutableStateFlow(
         TransientUiState(hasPermission = libraryRepository.hasAudioPermission())
     )
 
-    val uiState: StateFlow<MusicUiState> = combine(
+    private val libraryCoreFlow = combine(
         _transientState,
         libraryRepository.tracks,
         libraryRepository.isScanning,
         playbackController.state,
         settingsRepository.settingsFlow,
     ) { transient, tracks, isScanning, playback, settings ->
+        LibraryCoreBundle(transient, tracks, isScanning, playback, settings)
+    }
+
+    private val customizationFlow = combine(
+        settingsRepository.equalizerFlow,
+        AudioEffectsBridge.capabilities,
+        settingsRepository.miniPlayerFlow,
+        settingsRepository.navConfigFlow,
+        settingsRepository.appIconFlow,
+    ) { eq, caps, miniPlayer, navConfig, appIcon ->
+        CustomizationBundle(eq, caps, miniPlayer, navConfig, appIcon)
+    }
+
+    private val collectionsFlow = combine(
+        settingsRepository.favoriteIdsFlow,
+        settingsRepository.playlistsFlow,
+    ) { favorites, playlists ->
+        UserCollectionsBundle(favorites, playlists)
+    }
+
+    val uiState: StateFlow<MusicUiState> = combine(
+        libraryCoreFlow,
+        customizationFlow,
+        collectionsFlow,
+    ) { core, custom, collections ->
+        val transient = core.transient
+        val tracks = core.tracks
         val query = transient.searchQuery.trim()
         val filtered = if (query.isEmpty()) {
             tracks
@@ -104,6 +191,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             .sortedBy { it.name.lowercase() }
 
+        val artists = tracks
+            .groupBy { it.artist }
+            .map { (artistName, artistTracks) ->
+                ArtistGroup(
+                    name = artistName,
+                    albumCount = artistTracks.map { it.albumId }.distinct().size,
+                    tracks = artistTracks.sortedBy { it.title.lowercase() }
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
         val folders = tracks
             .groupBy { it.relativePath }
             .values
@@ -117,31 +215,46 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             .sortedBy { it.name.lowercase() }
 
-        val activeTrack = playback.currentMediaId?.toLongOrNull()?.let { id ->
+        val favoriteTracks = tracks.filter { collections.favoriteIds.contains(it.id) }
+
+        val activeTrack = core.playback.currentMediaId?.toLongOrNull()?.let { id ->
             tracks.firstOrNull { it.id == id }
         }
 
-        val validAlbumId = transient.selectedAlbumId?.takeIf { id ->
-            albums.any { it.albumId == id }
-        }
-        val validFolderPath = transient.selectedFolderPath?.takeIf { path ->
-            folders.any { it.path == path }
+        val sanitizedNav = custom.navConfig.sanitized()
+        val visibleDestinations = sanitizedNav.visibleItems.map { it.destination }
+        val safeDestination = if (visibleDestinations.contains(transient.activeDestination)) {
+            transient.activeDestination
+        } else {
+            visibleDestinations.firstOrNull() ?: NavDestination.SONGS
         }
 
         MusicUiState(
             hasPermission = transient.hasPermission,
-            isScanning = isScanning,
+            isScanning = core.isScanning,
             searchQuery = transient.searchQuery,
-            selectedTab = transient.selectedTab,
-            selectedAlbumId = validAlbumId,
-            selectedFolderPath = validFolderPath,
+            activeDestination = safeDestination,
+            settingsSubPage = transient.settingsSubPage,
+            selectedAlbumId = transient.selectedAlbumId?.takeIf { id -> albums.any { it.albumId == id } },
+            selectedArtistName = transient.selectedArtistName?.takeIf { n -> artists.any { it.name == n } },
+            selectedFolderPath = transient.selectedFolderPath?.takeIf { p -> folders.any { it.path == p } },
+            selectedPlaylistId = transient.selectedPlaylistId?.takeIf { pid -> collections.playlists.any { it.id == pid } },
             allTracks = tracks,
             filteredTracks = filtered,
             albums = albums,
+            artists = artists,
             folders = folders,
+            favoriteIds = collections.favoriteIds,
+            favoriteTracks = favoriteTracks,
+            playlists = collections.playlists,
             currentTrack = activeTrack,
-            playback = playback,
-            settings = settings,
+            playback = core.playback,
+            settings = core.settings,
+            equalizer = custom.equalizer,
+            eqCapabilities = custom.capabilities,
+            miniPlayerConfig = custom.miniPlayer,
+            navConfig = sanitizedNav,
+            appIconConfig = custom.appIconConfig,
             statusMessage = transient.statusMessage,
         )
     }.stateIn(
@@ -153,6 +266,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     init {
         playbackController.connect()
         viewModelScope.launch {
+            settingsRepository.migrateLegacyIfNeeded()
             if (libraryRepository.hasAudioPermission()) {
                 libraryRepository.refreshOnStartOrResume(force = true)
             }
@@ -182,6 +296,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshLibraryManual() {
         viewModelScope.launch {
             libraryRepository.refreshManual()
+            postMessage("Music library synchronized")
         }
     }
 
@@ -189,23 +304,42 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _transientState.update { it.copy(searchQuery = query) }
     }
 
-    fun selectTab(tab: LibraryTab) {
+    fun selectDestination(destination: NavDestination) {
         _transientState.update {
             it.copy(
-                selectedTab = tab,
+                activeDestination = destination,
+                settingsSubPage = if (destination == NavDestination.SETTINGS) SettingsSubPage.ROOT else it.settingsSubPage,
                 selectedAlbumId = null,
+                selectedArtistName = null,
                 selectedFolderPath = null,
+                selectedPlaylistId = null,
             )
         }
     }
 
-    fun openAlbum(albumId: Long) {
-        _transientState.update { it.copy(selectedAlbumId = albumId) }
+    fun openSettingsSubPage(subPage: SettingsSubPage) {
+        _transientState.update {
+            it.copy(
+                activeDestination = NavDestination.SETTINGS,
+                settingsSubPage = subPage
+            )
+        }
     }
 
-    fun openFolder(folderPath: String) {
-        _transientState.update { it.copy(selectedFolderPath = folderPath) }
+    fun navigateBackInSettings(): Boolean {
+        val sub = _transientState.value.settingsSubPage
+        return if (_transientState.value.activeDestination == NavDestination.SETTINGS && sub != SettingsSubPage.ROOT) {
+            _transientState.update { it.copy(settingsSubPage = SettingsSubPage.ROOT) }
+            true
+        } else {
+            false
+        }
     }
+
+    fun openAlbum(albumId: Long) = _transientState.update { it.copy(selectedAlbumId = albumId) }
+    fun openArtist(artistName: String) = _transientState.update { it.copy(selectedArtistName = artistName) }
+    fun openFolder(folderPath: String) = _transientState.update { it.copy(selectedFolderPath = folderPath) }
+    fun openPlaylist(playlistId: String) = _transientState.update { it.copy(selectedPlaylistId = playlistId) }
 
     fun navigateBackInLibrary(): Boolean {
         val current = _transientState.value
@@ -214,23 +348,43 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 _transientState.update { it.copy(selectedAlbumId = null) }
                 true
             }
+            current.selectedArtistName != null -> {
+                _transientState.update { it.copy(selectedArtistName = null) }
+                true
+            }
             current.selectedFolderPath != null -> {
                 _transientState.update { it.copy(selectedFolderPath = null) }
+                true
+            }
+            current.selectedPlaylistId != null -> {
+                _transientState.update { it.copy(selectedPlaylistId = null) }
                 true
             }
             else -> false
         }
     }
 
+    // ---- Playback ----
+
     fun playTrack(track: AudioTrack, queue: List<AudioTrack>) {
-        val index = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val safeQueue = if (queue.isEmpty()) listOf(track) else queue
+        val index = safeQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         val settings = uiState.value.settings
         playbackController.playQueue(
-            tracks = queue,
+            tracks = safeQueue,
             startIndex = index,
             speed = settings.speed,
             effectivePitch = settings.effectivePitch,
         )
+    }
+
+    fun shuffleAllAndPlay() {
+        val tracks = uiState.value.allTracks
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        playbackController.setShuffleEnabled(true)
+        viewModelScope.launch { settingsRepository.setShuffleEnabled(true) }
+        playTrack(shuffled.first(), shuffled)
     }
 
     fun togglePlayPause() {
@@ -242,26 +396,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun seekTo(positionMs: Long) {
-        playbackController.seekTo(positionMs)
-    }
-
-    fun skipToNext() {
-        playbackController.skipToNext()
-    }
-
-    fun skipToPrevious() {
-        playbackController.skipToPrevious()
-    }
+    fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
+    fun skipToNext() = playbackController.skipToNext()
+    fun skipToPrevious() = playbackController.skipToPrevious()
 
     fun setSpeed(speed: Float) {
         val clamped = speed.coerceIn(AudioSettings.MIN_SPEED, AudioSettings.MAX_SPEED)
-        val current = uiState.value.settings
-        val updated = current.copy(speed = clamped)
+        val updated = uiState.value.settings.copy(speed = clamped)
         playbackController.applyPlaybackParameters(updated.speed, updated.effectivePitch)
-        viewModelScope.launch {
-            settingsRepository.setSpeed(clamped)
-        }
+        viewModelScope.launch { settingsRepository.setSpeed(clamped) }
     }
 
     fun setPitchSemitones(semitones: Float) {
@@ -269,44 +412,32 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             AudioSettings.MIN_PITCH_SEMITONES,
             AudioSettings.MAX_PITCH_SEMITONES
         )
-        val current = uiState.value.settings
-        val updated = current.copy(pitchSemitones = clamped)
+        val updated = uiState.value.settings.copy(pitchSemitones = clamped)
         playbackController.applyPlaybackParameters(updated.speed, updated.effectivePitch)
-        viewModelScope.launch {
-            settingsRepository.setPitchSemitones(clamped)
-        }
+        viewModelScope.launch { settingsRepository.setPitchSemitones(clamped) }
     }
 
     fun setPreservePitch(preserve: Boolean) {
-        val current = uiState.value.settings
-        val updated = current.copy(preservePitch = preserve)
+        val updated = uiState.value.settings.copy(preservePitch = preserve)
         playbackController.applyPlaybackParameters(updated.speed, updated.effectivePitch)
-        viewModelScope.launch {
-            settingsRepository.setPreservePitch(preserve)
-        }
+        viewModelScope.launch { settingsRepository.setPreservePitch(preserve) }
     }
 
-    fun resetSpeed() {
-        setSpeed(1.0f)
-    }
-
-    fun resetPitch() {
-        setPitchSemitones(0.0f)
-    }
+    fun resetSpeed() = setSpeed(1.0f)
+    fun resetPitch() = setPitchSemitones(0.0f)
 
     fun resetAllAudioTuning() {
         playbackController.applyPlaybackParameters(1.0f, 1.0f)
         viewModelScope.launch {
             settingsRepository.resetAllAudioTuning()
+            postMessage("Playback speed & pitch reset to default")
         }
     }
 
     fun toggleShuffle() {
         val next = !uiState.value.playback.shuffleEnabled
         playbackController.setShuffleEnabled(next)
-        viewModelScope.launch {
-            settingsRepository.setShuffleEnabled(next)
-        }
+        viewModelScope.launch { settingsRepository.setShuffleEnabled(next) }
     }
 
     fun cycleRepeatMode() {
@@ -316,9 +447,316 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             else -> Player.REPEAT_MODE_OFF
         }
         playbackController.setRepeatMode(next)
+        viewModelScope.launch { settingsRepository.setRepeatMode(next) }
+    }
+
+    fun setSeekbarStyle(style: SeekbarStyle) {
+        viewModelScope.launch { settingsRepository.setSeekbarStyle(style) }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setKeepScreenOn(enabled) }
+    }
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setGaplessPlayback(enabled) }
+    }
+
+    // ---- Favorites & Playlists ----
+
+    fun toggleFavorite(trackId: Long) {
+        viewModelScope.launch { settingsRepository.toggleFavorite(trackId) }
+    }
+
+    fun createPlaylist(name: String, initialTrackId: Long? = null) {
         viewModelScope.launch {
-            settingsRepository.setRepeatMode(next)
+            val created = settingsRepository.createPlaylist(name, initialTrackId)
+            postMessage("Created playlist \"${created.name}\"")
         }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        viewModelScope.launch {
+            settingsRepository.renamePlaylist(playlistId, newName)
+            postMessage("Playlist renamed")
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            settingsRepository.deletePlaylist(playlistId)
+            postMessage("Playlist deleted")
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, trackId: Long) {
+        viewModelScope.launch {
+            settingsRepository.addTrackToPlaylist(playlistId, trackId)
+            postMessage("Added track to playlist")
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: Long) {
+        viewModelScope.launch { settingsRepository.removeTrackFromPlaylist(playlistId, trackId) }
+    }
+
+    // ---- Equalizer & Audio Effects ----
+
+    fun setEqualizerEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { it.copy(enabled = enabled) }
+        }
+    }
+
+    fun selectBuiltInEqPreset(presetId: String) {
+        val caps = uiState.value.eqCapabilities
+        val levels = BuiltInEqPresets.computeBandLevelsMb(
+            presetId = presetId,
+            centerFreqsHz = caps.centerFreqsHz,
+            minMb = caps.minBandLevelMb,
+            maxMb = caps.maxBandLevelMb
+        )
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { eq ->
+                eq.copy(
+                    enabled = true,
+                    activePresetId = presetId,
+                    bandLevelsMb = levels
+                )
+            }
+        }
+    }
+
+    fun selectCustomEqPreset(preset: CustomEqPreset) {
+        val caps = uiState.value.eqCapabilities
+        val normalized = BuiltInEqPresets.normalizeBandCount(preset.bandLevelsMb, caps.bandCount)
+            .map { it.coerceIn(caps.minBandLevelMb, caps.maxBandLevelMb) }
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { eq ->
+                eq.copy(
+                    enabled = true,
+                    activePresetId = preset.id,
+                    bandLevelsMb = normalized
+                )
+            }
+        }
+    }
+
+    fun setEqBandLevel(bandIndex: Int, levelMb: Int) {
+        val caps = uiState.value.eqCapabilities
+        val clamped = levelMb.coerceIn(caps.minBandLevelMb, caps.maxBandLevelMb)
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { eq ->
+                val current = BuiltInEqPresets.normalizeBandCount(eq.bandLevelsMb, caps.bandCount)
+                    .toMutableList()
+                if (bandIndex in current.indices) {
+                    current[bandIndex] = clamped
+                }
+                val matchingPreset = BuiltInEqPresets.findMatchingBuiltInPresetId(
+                    levelsMb = current,
+                    centerFreqsHz = caps.centerFreqsHz,
+                    minMb = caps.minBandLevelMb,
+                    maxMb = caps.maxBandLevelMb
+                ) ?: "custom"
+                eq.copy(
+                    enabled = true,
+                    activePresetId = matchingPreset,
+                    bandLevelsMb = current
+                )
+            }
+        }
+    }
+
+    fun saveCustomEqPreset(name: String, editingId: String? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val caps = uiState.value.eqCapabilities
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { eq ->
+                val levels = BuiltInEqPresets.normalizeBandCount(eq.bandLevelsMb, caps.bandCount)
+                val newId = editingId ?: "custom_${UUID.randomUUID()}"
+                val updatedList = if (editingId != null) {
+                    eq.customPresets.map {
+                        if (it.id == editingId) it.copy(name = clean, bandLevelsMb = levels) else it
+                    }
+                } else {
+                    eq.customPresets + CustomEqPreset(id = newId, name = clean, bandLevelsMb = levels)
+                }
+                eq.copy(
+                    activePresetId = newId,
+                    customPresets = updatedList
+                )
+            }
+            postMessage("Saved preset \"$clean\"")
+        }
+    }
+
+    fun deleteCustomEqPreset(presetId: String) {
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { eq ->
+                val remaining = eq.customPresets.filterNot { it.id == presetId }
+                val nextActive = if (eq.activePresetId == presetId) "normal" else eq.activePresetId
+                eq.copy(customPresets = remaining, activePresetId = nextActive)
+            }
+            postMessage("Deleted custom preset")
+        }
+    }
+
+    fun setBassBoostStrength(strength: Int) {
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer {
+                it.copy(enabled = true, bassBoostStrength = strength.coerceIn(0, 1000))
+            }
+        }
+    }
+
+    fun setVirtualizerStrength(strength: Int) {
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer {
+                it.copy(enabled = true, virtualizerStrength = strength.coerceIn(0, 1000))
+            }
+        }
+    }
+
+    fun setPreampGainDb(gainDb: Float) {
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer {
+                it.copy(enabled = true, preampGainDb = gainDb.coerceIn(-12f, 12f))
+            }
+        }
+    }
+
+    fun setStereoBalance(balance: Float) {
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer {
+                it.copy(enabled = true, balance = balance.coerceIn(-1f, 1f))
+            }
+        }
+    }
+
+    fun resetEqualizerAndEffects() {
+        val caps = uiState.value.eqCapabilities
+        viewModelScope.launch {
+            settingsRepository.updateEqualizer { eq ->
+                eq.copy(
+                    enabled = false,
+                    activePresetId = "normal",
+                    bandLevelsMb = List(caps.bandCount) { 0 },
+                    bassBoostStrength = 0,
+                    virtualizerStrength = 0,
+                    preampGainDb = 0f,
+                    balance = 0f,
+                )
+            }
+            postMessage("Equalizer and effects reset")
+        }
+    }
+
+    // ---- Mini Player Customization ----
+
+    fun updateMiniPlayerConfig(config: MiniPlayerConfig) {
+        viewModelScope.launch { settingsRepository.saveMiniPlayerConfig(config) }
+    }
+
+    fun applyMiniPlayerPreset(preset: MiniPlayerPreset) {
+        viewModelScope.launch {
+            settingsRepository.saveMiniPlayerConfig(MiniPlayerConfig.fromPreset(preset))
+        }
+    }
+
+    fun resetMiniPlayerConfig() {
+        viewModelScope.launch {
+            settingsRepository.saveMiniPlayerConfig(MiniPlayerConfig())
+            postMessage("Mini Player restored to default")
+        }
+    }
+
+    // ---- Navigation Customization ----
+
+    fun saveNavConfig(config: NavConfig) {
+        viewModelScope.launch {
+            settingsRepository.saveNavConfig(config.sanitized())
+            postMessage("Navigation layout applied")
+        }
+    }
+
+    fun resetNavConfig() {
+        viewModelScope.launch {
+            settingsRepository.saveNavConfig(NavConfig())
+            postMessage("Navigation reset to default")
+        }
+    }
+
+    // ---- App Icon Gallery & Custom Cropper ----
+
+    fun applyBuiltInAppIcon(iconKey: String) {
+        viewModelScope.launch {
+            val applied = withContext(Dispatchers.Default) {
+                appIconManager.applyManifestIconAlias(iconKey)
+            }
+            settingsRepository.setAppIconConfig(iconKey)
+            val option = AppIconCatalog.findByKey(iconKey)
+            postMessage(
+                if (applied) "Launcher icon switched to ${option.title}"
+                else "Saved ${option.title} theme icon"
+            )
+        }
+    }
+
+    fun applyCustomCroppedIcon(
+        source: Bitmap,
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+    ) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                appIconManager.cropAndSaveCustomIcon(source, zoom, panX, panY)
+            }
+            if (path != null) {
+                settingsRepository.setAppIconConfig(
+                    iconKey = AppIconCatalog.CUSTOM_KEY,
+                    customPath = path,
+                    zoom = zoom
+                )
+                val pinned = withContext(Dispatchers.Main) {
+                    appIconManager.requestPinCustomShortcut("Aurelia Music")
+                }
+                postMessage(
+                    if (pinned) "Custom icon saved — confirm home shortcut prompt if shown"
+                    else "Custom icon saved to Aurelia profile"
+                )
+            } else {
+                postMessage("Unable to crop selected image")
+            }
+        }
+    }
+
+    fun pinCustomShortcutOnly() {
+        val ok = appIconManager.requestPinCustomShortcut("Aurelia Music")
+        postMessage(
+            if (ok) "Home screen shortcut request sent"
+            else "Custom launcher pinning is not supported by this launcher"
+        )
+    }
+
+    fun restoreOriginalAppIcon() {
+        viewModelScope.launch {
+            withContext(Dispatchers.Default) {
+                appIconManager.clearCustomIconFile()
+                appIconManager.applyManifestIconAlias(AppIconCatalog.DEFAULT_KEY)
+            }
+            settingsRepository.setAppIconConfig(AppIconCatalog.DEFAULT_KEY)
+            postMessage("Restored original Aurelia Music icon")
+        }
+    }
+
+    suspend fun decodeGalleryBitmap(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+        appIconManager.decodeSampledBitmapFromUri(uri)
+    }
+
+    private fun postMessage(message: String) {
+        _transientState.update { it.copy(statusMessage = message) }
     }
 
     fun clearStatusMessage() {
