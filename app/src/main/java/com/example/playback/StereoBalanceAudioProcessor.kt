@@ -10,8 +10,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Real-time stereo Left/Right channel balance processor integrated directly into ExoPlayer's
- * audio pipeline via DefaultAudioSink.
+ * Zero-allocation real-time stereo Left/Right channel balance processor
+ * integrated into ExoPlayer's audio sink.
  */
 @UnstableApi
 class StereoBalanceAudioProcessor : BaseAudioProcessor() {
@@ -19,12 +19,21 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var balance: Float = 0f
 
+    @Volatile
+    private var leftGain: Float = 1f
+
+    @Volatile
+    private var rightGain: Float = 1f
+
     fun setBalance(value: Float) {
-        balance = value.coerceIn(-1f, 1f)
+        val clamped = value.coerceIn(-1f, 1f)
+        balance = clamped
+        val (l, r) = BuiltInEqPresets.computeStereoBalanceGains(clamped)
+        leftGain = l
+        rightGain = r
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        // Process 16-bit stereo PCM; pass-through other formats safely
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
             inputAudioFormat.channelCount != 2
         ) {
@@ -37,25 +46,25 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val currentBalance = balance
         val output = replaceOutputBuffer(remaining)
 
-        if (abs(currentBalance) < 0.005f) {
+        if (abs(balance) < 0.005f) {
             output.put(inputBuffer)
             output.flip()
             return
         }
 
-        val (leftGain, rightGain) = BuiltInEqPresets.computeStereoBalanceGains(currentBalance)
+        val lGain = leftGain
+        val rGain = rightGain
 
         while (inputBuffer.remaining() >= 4) {
             val leftSample = inputBuffer.short.toInt()
             val rightSample = inputBuffer.short.toInt()
 
-            val scaledLeft = (leftSample * leftGain).roundToInt()
+            val scaledLeft = (leftSample * lGain).roundToInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 .toShort()
-            val scaledRight = (rightSample * rightGain).roundToInt()
+            val scaledRight = (rightSample * rGain).roundToInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 .toShort()
 

@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -57,9 +58,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.ImageLoader
 import com.example.R
 import com.example.model.AudioSettings
@@ -71,7 +74,9 @@ import com.example.model.MiniPlayerConfig
 import com.example.model.MiniPlayerTheme
 import com.example.model.MiniProgressStyle
 import com.example.model.MiniTextAlignment
+import com.example.playback.PlaybackPositionState
 import com.example.playback.PlaybackStateSnapshot
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -88,9 +93,11 @@ fun ConfigurableMiniPlayer(
     onSkipPrevious: () -> Unit,
     onExpandRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    positionFlow: StateFlow<PlaybackPositionState>? = null,
     expandProgress: Animatable<Float, *>? = null,
     dragHeightPx: Float = 900f,
     isPreviewMode: Boolean = false,
+    isForeground: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val horizontalOffset = remember { Animatable(0f) }
@@ -98,61 +105,83 @@ fun ConfigurableMiniPlayer(
 
     val displayTitle = track?.title ?: "Midnight Echoes"
     val displayArtist = track?.artist ?: "Aurelia Studio"
-    val progressFraction = if (track != null && playback.durationMs > 0L) {
-        (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else if (isPreviewMode) {
-        0.58f
+
+    val themePalette = remember(config.backgroundTheme) {
+        miniPlayerThemeColors(config.backgroundTheme)
+    }
+    val shape = remember(config.cornerRadiusDp) { RoundedCornerShape(config.cornerRadiusDp.dp) }
+
+    val shouldRotateArtwork = config.showArtwork &&
+        config.artworkAnimation == MiniArtworkAnimation.ROTATE &&
+        playback.isPlaying &&
+        isForeground
+
+    val artRotation = if (shouldRotateArtwork) {
+        val infiniteTransition = rememberInfiniteTransition(label = "mini_art_anim")
+        val animatedRot by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 9_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "mini_art_rotation"
+        )
+        animatedRot
     } else {
         0f
     }
 
-    val themePalette = miniPlayerThemeColors(config.backgroundTheme)
-    val shape = RoundedCornerShape(config.cornerRadiusDp.dp)
-
-    val infiniteTransition = rememberInfiniteTransition(label = "mini_art_anim")
-    val artRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "mini_art_rotation"
-    )
     val artPulse by animateFloatAsState(
-        targetValue = if (playback.isPlaying) 1.04f else 0.98f,
+        targetValue = if (config.artworkAnimation == MiniArtworkAnimation.PULSE && playback.isPlaying) {
+            1.04f
+        } else {
+            1f
+        },
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "mini_art_pulse"
     )
 
-    val containerBgModifier = when {
-        config.gradientBackground -> Modifier.background(
-            brush = Brush.horizontalGradient(
-                colors = listOf(
-                    themePalette.start.copy(alpha = config.backgroundAlpha),
-                    themePalette.end.copy(alpha = config.backgroundAlpha)
-                )
-            ),
-            shape = shape
-        )
-        else -> Modifier.background(
-            color = themePalette.start.copy(alpha = config.backgroundAlpha),
-            shape = shape
-        )
+    val containerBgModifier = remember(
+        config.gradientBackground,
+        config.backgroundAlpha,
+        themePalette,
+        shape
+    ) {
+        if (config.gradientBackground) {
+            Modifier.background(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        themePalette.start.copy(alpha = config.backgroundAlpha),
+                        themePalette.end.copy(alpha = config.backgroundAlpha)
+                    )
+                ),
+                shape = shape
+            )
+        } else {
+            Modifier.background(
+                color = themePalette.start.copy(alpha = config.backgroundAlpha),
+                shape = shape
+            )
+        }
     }
 
-    val borderModifier = if (config.borderEnabled) {
-        Modifier.border(
-            width = if (config.glassEffect) 1.dp else 0.75.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    themePalette.border.copy(alpha = if (config.glassEffect) 0.75f else 0.35f),
-                    themePalette.border.copy(alpha = 0.18f)
-                )
-            ),
-            shape = shape
-        )
-    } else Modifier
+    val borderModifier = remember(config.borderEnabled, config.glassEffect, themePalette, shape) {
+        if (config.borderEnabled) {
+            Modifier.border(
+                width = if (config.glassEffect) 1.dp else 0.75.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        themePalette.border.copy(alpha = if (config.glassEffect) 0.75f else 0.35f),
+                        themePalette.border.copy(alpha = 0.18f)
+                    )
+                ),
+                shape = shape
+            )
+        } else {
+            Modifier
+        }
+    }
 
     val gestureModifier = if (!isPreviewMode && expandProgress != null) {
         Modifier.pointerInput(dragHeightPx) {
@@ -259,7 +288,9 @@ fun ConfigurableMiniPlayer(
                                         scaleY = artPulse
                                     }
                                     MiniArtworkAnimation.ROTATE -> {
-                                        if (playback.isPlaying) rotationZ = artRotation
+                                        if (playback.isPlaying && isForeground) {
+                                            rotationZ = artRotation
+                                        }
                                     }
                                 }
                             }
@@ -267,6 +298,7 @@ fun ConfigurableMiniPlayer(
                             track = track,
                             imageLoader = imageLoader,
                             shape = RoundedCornerShape(config.artworkCornerRadiusDp.dp),
+                            targetSizePx = 192,
                             modifier = artMod
                         )
                     }
@@ -277,7 +309,6 @@ fun ConfigurableMiniPlayer(
                     Spacer(modifier = Modifier.width(12.dp))
                 }
 
-                // Track text block
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -340,7 +371,6 @@ fun ConfigurableMiniPlayer(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                // Transport Controls Row
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(config.buttonSpacingDp.dp)
@@ -413,28 +443,64 @@ fun ConfigurableMiniPlayer(
                 }
             }
 
-            // Progress Bar
             if (config.showProgressBar && config.progressStyle != MiniProgressStyle.NONE) {
                 val barHeight = if (config.progressStyle == MiniProgressStyle.THICK_GLOW) 4.dp else 2.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(barHeight)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progressFraction)
-                            .fillMaxHeight()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(themePalette.accent, MaterialTheme.colorScheme.secondary)
-                                )
-                            )
-                    )
-                }
+                MiniPlayerProgressBar(
+                    positionFlow = positionFlow,
+                    hasTrack = track != null,
+                    isPreviewMode = isPreviewMode,
+                    accentColor = themePalette.accent,
+                    barHeight = barHeight
+                )
             }
         }
+    }
+}
+
+/**
+ * Isolated composable so 250ms playback timeline updates only invalidate scaleX on GPU layer
+ * without recomposing or remeasuring ConfigurableMiniPlayer.
+ */
+@Composable
+private fun MiniPlayerProgressBar(
+    positionFlow: StateFlow<PlaybackPositionState>?,
+    hasTrack: Boolean,
+    isPreviewMode: Boolean,
+    accentColor: Color,
+    barHeight: Dp,
+) {
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val progressFraction = if (positionFlow != null && hasTrack) {
+        val posState by positionFlow.collectAsStateWithLifecycle()
+        if (posState.durationMs > 0L) {
+            (posState.positionMs.toFloat() / posState.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+    } else if (isPreviewMode) {
+        0.58f
+    } else {
+        0f
+    }
+
+    val fillBrush = remember(accentColor, secondaryColor) {
+        Brush.horizontalGradient(colors = listOf(accentColor, secondaryColor))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .graphicsLayer {
+                    scaleX = progressFraction
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .background(fillBrush)
+        )
     }
 }
 

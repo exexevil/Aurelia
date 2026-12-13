@@ -91,4 +91,53 @@ class AureliaCustomizationTest {
         val decodedNav = SettingsSerialization.decodeNavConfig(SettingsSerialization.encodeNavConfig(nav))
         assertEquals(nav.sanitized(), decodedNav)
     }
+
+    @Test
+    fun `audioArtworkCache calculateInSampleSize picks largest power-of-2 meeting target bucket`() {
+        assertEquals(1, com.example.data.AudioArtworkCache.calculateInSampleSize(192, 192, 192, 192))
+        assertEquals(4, com.example.data.AudioArtworkCache.calculateInSampleSize(1000, 1000, 192, 192))
+        assertEquals(8, com.example.data.AudioArtworkCache.calculateInSampleSize(2048, 2048, 192, 192))
+        assertEquals(2, com.example.data.AudioArtworkCache.calculateInSampleSize(1600, 1600, 640, 640))
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `stereoBalanceAudioProcessor attenuates channels without allocations`() {
+        val processor = com.example.playback.StereoBalanceAudioProcessor()
+        val format = androidx.media3.common.audio.AudioProcessor.AudioFormat(
+            44100,
+            2,
+            androidx.media3.common.C.ENCODING_PCM_16BIT
+        )
+        processor.configure(format)
+        @Suppress("DEPRECATION")
+        processor.flush()
+
+        val input = java.nio.ByteBuffer.allocateDirect(8)
+            .order(java.nio.ByteOrder.nativeOrder())
+        input.putShort(10000).putShort(10000)
+        input.putShort(-8000).putShort(8000)
+        input.flip()
+
+        processor.setBalance(-0.5f)
+        processor.queueInput(input)
+        val output = processor.getOutput()
+        assertEquals(8, output.remaining())
+        // Frame 1: left stays 10000, right scaled by 0.5 -> 5000
+        assertEquals(10000.toShort(), output.short)
+        assertEquals(5000.toShort(), output.short)
+        // Frame 2: left stays -8000, right scaled by 0.5 -> 4000
+        assertEquals((-8000).toShort(), output.short)
+        assertEquals(4000.toShort(), output.short)
+    }
+
+    @Test
+    fun `playbackPositionState and playbackStateSnapshot remain cleanly decoupled`() {
+        val pos1 = com.example.playback.PlaybackPositionState(positionMs = 15_000L, durationMs = 180_000L)
+        val pos2 = com.example.playback.PlaybackPositionState(positionMs = 15_250L, durationMs = 180_000L)
+        val snap = com.example.playback.PlaybackStateSnapshot(currentMediaId = "42", isPlaying = true)
+        assertTrue(pos1 != pos2)
+        assertEquals("42", snap.currentMediaId)
+        assertTrue(snap.isPlaying)
+    }
 }

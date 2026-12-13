@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import coil.ImageLoader
 import com.example.R
@@ -102,12 +103,18 @@ import com.example.model.AudioSettings
 import com.example.model.AudioTrack
 import com.example.model.SeekbarStyle
 import com.example.model.UserPlaylist
+import com.example.playback.PlaybackPositionState
 import com.example.playback.PlaybackStateSnapshot
 import com.example.ui.theme.LocalLiquidGlassPalette
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private val PRECOMPUTED_WAVEFORM_HEIGHTS = FloatArray(42) { i ->
+    0.30f + 0.65f * abs(sin(i * 0.72f + 0.4f))
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,6 +124,7 @@ fun FullScreenPlayerSheet(
     playlists: List<UserPlaylist>,
     eqEnabled: Boolean,
     playback: PlaybackStateSnapshot,
+    positionFlow: StateFlow<PlaybackPositionState>,
     settings: AudioSettings,
     imageLoader: ImageLoader,
     expandProgress: Animatable<Float, *>,
@@ -150,6 +158,15 @@ fun FullScreenPlayerSheet(
         BackHandler(onBack = onCollapse)
     }
 
+    val sheetBackdropBrush = remember(glass) {
+        Brush.verticalGradient(
+            colors = listOf(
+                glass.backdropTop.copy(alpha = 0.88f),
+                glass.backdropBottom.copy(alpha = 0.94f)
+            )
+        )
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val totalHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
         val isWideLayout = maxWidth > 680.dp
@@ -165,18 +182,9 @@ fun FullScreenPlayerSheet(
                 .offset { IntOffset(x = 0, y = ((1f - progress) * totalHeightPx).roundToInt()) }
                 .graphicsLayer { alpha = sheetAlpha }
                 .clip(RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            glass.backdropTop.copy(alpha = 0.97f),
-                            glass.backdropBottom.copy(alpha = 0.99f)
-                        )
-                    )
-                )
+                .background(sheetBackdropBrush)
                 .testTag("full_screen_player")
         ) {
-            LiquidGlassAmbientBackdrop(isPlaying = playback.isPlaying)
-
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -232,8 +240,7 @@ fun FullScreenPlayerSheet(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             PlaybackTimeline(
-                                positionMs = playback.positionMs,
-                                durationMs = playback.durationMs,
+                                positionFlow = positionFlow,
                                 seekbarStyle = settings.seekbarStyle,
                                 onSeekTo = onSeekTo
                             )
@@ -294,8 +301,7 @@ fun FullScreenPlayerSheet(
                         Spacer(modifier = Modifier.height(18.dp))
 
                         PlaybackTimeline(
-                            positionMs = playback.positionMs,
-                            durationMs = playback.durationMs,
+                            positionFlow = positionFlow,
                             seekbarStyle = settings.seekbarStyle,
                             onSeekTo = onSeekTo
                         )
@@ -677,6 +683,7 @@ private fun GestureArtworkShowcase(
             track = track,
             imageLoader = imageLoader,
             shape = RoundedCornerShape(26.dp),
+            targetSizePx = 640,
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -741,11 +748,14 @@ private fun TrackTitleActionRow(
 
 @Composable
 private fun PlaybackTimeline(
-    positionMs: Long,
-    durationMs: Long,
+    positionFlow: StateFlow<PlaybackPositionState>,
     seekbarStyle: SeekbarStyle,
     onSeekTo: (Long) -> Unit,
 ) {
+    val positionState by positionFlow.collectAsStateWithLifecycle()
+    val positionMs = positionState.positionMs
+    val durationMs = positionState.durationMs
+
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
@@ -782,6 +792,9 @@ private fun PlaybackTimeline(
                 val primary = MaterialTheme.colorScheme.primary
                 val secondary = MaterialTheme.colorScheme.secondary
                 val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                val activeBrush = remember(primary, secondary) {
+                    Brush.horizontalGradient(listOf(primary, secondary))
+                }
 
                 Box(
                     modifier = Modifier
@@ -819,16 +832,19 @@ private fun PlaybackTimeline(
                         val midY = h / 2f
                         when (seekbarStyle) {
                             SeekbarStyle.WAVEFORM -> {
-                                val bars = 42
+                                val bars = PRECOMPUTED_WAVEFORM_HEIGHTS.size
                                 val step = w / bars
+                                val barW = step * 0.56f
+                                val xOffset = step * 0.2f
+                                val maxBarH = h * 0.85f
                                 for (i in 0 until bars) {
                                     val barFrac = i.toFloat() / bars
-                                    val amp = (0.30f + 0.65f * abs(sin(i * 0.72f + 0.4f))) * h * 0.85f
+                                    val amp = PRECOMPUTED_WAVEFORM_HEIGHTS[i] * maxBarH
                                     val active = barFrac <= sliderFraction
                                     drawRoundRect(
                                         color = if (active) primary else inactive,
-                                        topLeft = Offset(i * step + step * 0.2f, midY - amp / 2f),
-                                        size = Size(step * 0.56f, amp),
+                                        topLeft = Offset(i * step + xOffset, midY - amp / 2f),
+                                        size = Size(barW, amp),
                                         cornerRadius = CornerRadius(4f, 4f)
                                     )
                                 }
@@ -843,7 +859,7 @@ private fun PlaybackTimeline(
                                     cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
                                 )
                                 drawRoundRect(
-                                    brush = Brush.horizontalGradient(listOf(primary, secondary)),
+                                    brush = activeBrush,
                                     topLeft = Offset(0f, midY - trackH / 2f),
                                     size = Size((w * sliderFraction).coerceAtLeast(trackH), trackH),
                                     cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
@@ -860,7 +876,7 @@ private fun PlaybackTimeline(
                                 )
                                 val fillW = (w * sliderFraction).coerceAtLeast(0f)
                                 drawRoundRect(
-                                    brush = Brush.horizontalGradient(listOf(primary, secondary)),
+                                    brush = activeBrush,
                                     topLeft = Offset(0f, midY - trackH / 2f),
                                     size = Size(fillW, trackH),
                                     cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)

@@ -132,6 +132,7 @@ fun SettingsRouter(
                 playback = uiState.playback,
                 audioSettings = uiState.settings,
                 imageLoader = imageLoader,
+                positionFlow = viewModel.playbackPosition,
                 onBack = { viewModel.navigateBackInSettings() },
                 onConfigChange = viewModel::updateMiniPlayerConfig,
                 onPresetSelected = viewModel::applyMiniPlayerPreset,

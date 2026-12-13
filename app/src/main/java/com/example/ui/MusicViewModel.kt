@@ -29,12 +29,17 @@ import com.example.model.SeekbarStyle
 import com.example.model.UserPlaylist
 import com.example.playback.AudioEffectsBridge
 import com.example.playback.PlaybackController
+import com.example.playback.PlaybackPositionState
 import com.example.playback.PlaybackStateSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -48,6 +53,15 @@ enum class SettingsSubPage {
     NAVIGATION,
     APP_ICON,
 }
+
+@Immutable
+private data class IndexedLibrary(
+    val tracks: List<AudioTrack> = emptyList(),
+    val trackById: Map<Long, AudioTrack> = emptyMap(),
+    val albums: List<AlbumGroup> = emptyList(),
+    val artists: List<ArtistGroup> = emptyList(),
+    val folders: List<FolderGroup> = emptyList(),
+)
 
 @Immutable
 data class MusicUiState(
@@ -81,7 +95,6 @@ data class MusicUiState(
 
 private data class TransientUiState(
     val hasPermission: Boolean = false,
-    val searchQuery: String = "",
     val activeDestination: NavDestination = NavDestination.SONGS,
     val settingsSubPage: SettingsSubPage = SettingsSubPage.ROOT,
     val selectedAlbumId: Long? = null,
@@ -89,14 +102,6 @@ private data class TransientUiState(
     val selectedFolderPath: String? = null,
     val selectedPlaylistId: String? = null,
     val statusMessage: String? = null,
-)
-
-private data class LibraryCoreBundle(
-    val transient: TransientUiState,
-    val tracks: List<AudioTrack>,
-    val isScanning: Boolean,
-    val playback: PlaybackStateSnapshot,
-    val settings: AudioSettings,
 )
 
 private data class CustomizationBundle(
@@ -109,9 +114,18 @@ private data class CustomizationBundle(
 
 private data class UserCollectionsBundle(
     val favoriteIds: Set<Long>,
+    val favoriteTracks: List<AudioTrack>,
     val playlists: List<UserPlaylist>,
 )
 
+private data class LibraryViewBundle(
+    val indexed: IndexedLibrary,
+    val filteredTracks: List<AudioTrack>,
+    val searchQuery: String,
+    val isScanning: Boolean,
+)
+
+@OptIn(FlowPreview::class)
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val libraryRepository = MusicLibraryRepository(application)
@@ -125,104 +139,135 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Separate high-frequency playback timeline stream so 250ms ticks ONLY recompose
+     * tiny progress bars / time labels instead of the entire UI tree.
+     */
+    val playbackPosition: StateFlow<PlaybackPositionState> = playbackController.positionState
+
     private val _transientState = MutableStateFlow(
         TransientUiState(hasPermission = libraryRepository.hasAudioPermission())
     )
+    private val _searchQuery = MutableStateFlow("")
 
-    private val libraryCoreFlow = combine(
-        _transientState,
-        libraryRepository.tracks,
-        libraryRepository.isScanning,
-        playbackController.state,
-        settingsRepository.settingsFlow,
-    ) { transient, tracks, isScanning, playback, settings ->
-        LibraryCoreBundle(transient, tracks, isScanning, playback, settings)
-    }
+    // Pre-index albums, artists, folders, and O(1) track lookup map on Dispatchers.Default
+    // ONLY when the scanned library actually changes.
+    private val indexedLibraryFlow: StateFlow<IndexedLibrary> = libraryRepository.tracks
+        .map { tracks ->
+            val trackById = HashMap<Long, AudioTrack>(tracks.size)
+            tracks.forEach { trackById[it.id] = it }
 
-    private val customizationFlow = combine(
-        settingsRepository.equalizerFlow,
-        AudioEffectsBridge.capabilities,
-        settingsRepository.miniPlayerFlow,
-        settingsRepository.navConfigFlow,
-        settingsRepository.appIconFlow,
-    ) { eq, caps, miniPlayer, navConfig, appIcon ->
-        CustomizationBundle(eq, caps, miniPlayer, navConfig, appIcon)
-    }
+            val albums = tracks
+                .groupBy { it.albumId }
+                .values
+                .map { groupTracks ->
+                    val first = groupTracks.first()
+                    AlbumGroup(
+                        albumId = first.albumId,
+                        name = first.album,
+                        artist = first.artist,
+                        albumArtUri = first.albumArtUri,
+                        sampleTrackUri = first.contentUri,
+                        tracks = groupTracks.sortedBy { it.title.lowercase() }
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
 
-    private val collectionsFlow = combine(
-        settingsRepository.favoriteIdsFlow,
-        settingsRepository.playlistsFlow,
-    ) { favorites, playlists ->
-        UserCollectionsBundle(favorites, playlists)
-    }
+            val artists = tracks
+                .groupBy { it.artist }
+                .map { (artistName, artistTracks) ->
+                    ArtistGroup(
+                        name = artistName,
+                        albumCount = artistTracks.map { it.albumId }.distinct().size,
+                        tracks = artistTracks.sortedBy { it.title.lowercase() }
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
 
-    val uiState: StateFlow<MusicUiState> = combine(
-        libraryCoreFlow,
-        customizationFlow,
-        collectionsFlow,
-    ) { core, custom, collections ->
-        val transient = core.transient
-        val tracks = core.tracks
-        val query = transient.searchQuery.trim()
-        val filtered = if (query.isEmpty()) {
-            tracks
+            val folders = tracks
+                .groupBy { it.relativePath }
+                .values
+                .map { groupTracks ->
+                    val first = groupTracks.first()
+                    FolderGroup(
+                        path = first.relativePath,
+                        name = first.folderName,
+                        tracks = groupTracks.sortedBy { it.title.lowercase() }
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
+
+            IndexedLibrary(
+                tracks = tracks,
+                trackById = trackById,
+                albums = albums,
+                artists = artists,
+                folders = folders,
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), IndexedLibrary())
+
+    // Debounced filtering off the main thread for 5,000+ track smoothness
+    private val filteredTracksFlow: StateFlow<List<AudioTrack>> = combine(
+        indexedLibraryFlow,
+        _searchQuery.debounce(110L),
+    ) { indexed, rawQuery ->
+        val query = rawQuery.trim()
+        if (query.isEmpty()) {
+            indexed.tracks
         } else {
-            tracks.filter { track ->
+            indexed.tracks.filter { track ->
                 track.title.contains(query, ignoreCase = true) ||
                     track.artist.contains(query, ignoreCase = true) ||
                     track.album.contains(query, ignoreCase = true) ||
                     track.folderName.contains(query, ignoreCase = true)
             }
         }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
-        val albums = tracks
-            .groupBy { it.albumId }
-            .values
-            .map { groupTracks ->
-                val first = groupTracks.first()
-                AlbumGroup(
-                    albumId = first.albumId,
-                    name = first.album,
-                    artist = first.artist,
-                    albumArtUri = first.albumArtUri,
-                    sampleTrackUri = first.contentUri,
-                    tracks = groupTracks.sortedBy { it.title.lowercase() }
-                )
-            }
-            .sortedBy { it.name.lowercase() }
+    private val libraryViewBundleFlow = combine(
+        indexedLibraryFlow,
+        filteredTracksFlow,
+        _searchQuery,
+        libraryRepository.isScanning,
+    ) { indexed, filtered, query, scanning ->
+        LibraryViewBundle(indexed, filtered, query, scanning)
+    }
 
-        val artists = tracks
-            .groupBy { it.artist }
-            .map { (artistName, artistTracks) ->
-                ArtistGroup(
-                    name = artistName,
-                    albumCount = artistTracks.map { it.albumId }.distinct().size,
-                    tracks = artistTracks.sortedBy { it.title.lowercase() }
-                )
-            }
-            .sortedBy { it.name.lowercase() }
+    private val customizationFlow = combine(
+        settingsRepository.equalizerFlow,
+        AudioEffectsBridge.capabilities,
+        settingsRepository.miniPlayerFlow,
+        settingsRepository.navConfigFlow.map { it.sanitized() },
+        settingsRepository.appIconFlow,
+    ) { eq, caps, miniPlayer, navConfig, appIcon ->
+        CustomizationBundle(eq, caps, miniPlayer, navConfig, appIcon)
+    }
 
-        val folders = tracks
-            .groupBy { it.relativePath }
-            .values
-            .map { groupTracks ->
-                val first = groupTracks.first()
-                FolderGroup(
-                    path = first.relativePath,
-                    name = first.folderName,
-                    tracks = groupTracks.sortedBy { it.title.lowercase() }
-                )
-            }
-            .sortedBy { it.name.lowercase() }
+    private val collectionsFlow = combine(
+        indexedLibraryFlow,
+        settingsRepository.favoriteIdsFlow,
+        settingsRepository.playlistsFlow,
+    ) { indexed, favorites, playlists ->
+        val favTracks = indexed.tracks.filter { favorites.contains(it.id) }
+        UserCollectionsBundle(favorites, favTracks, playlists)
+    }.flowOn(Dispatchers.Default)
 
-        val favoriteTracks = tracks.filter { collections.favoriteIds.contains(it.id) }
-
-        val activeTrack = core.playback.currentMediaId?.toLongOrNull()?.let { id ->
-            tracks.firstOrNull { it.id == id }
+    val uiState: StateFlow<MusicUiState> = combine(
+        _transientState,
+        libraryViewBundleFlow,
+        playbackController.state,
+        settingsRepository.settingsFlow,
+        customizationFlow,
+    ) { transient, lib, playback, settings, custom ->
+        val indexed = lib.indexed
+        val activeTrack = playback.currentMediaId?.toLongOrNull()?.let { id ->
+            indexed.trackById[id]
         }
-
-        val sanitizedNav = custom.navConfig.sanitized()
-        val visibleDestinations = sanitizedNav.visibleItems.map { it.destination }
+        val visibleDestinations = custom.navConfig.visibleItems.map { it.destination }
         val safeDestination = if (visibleDestinations.contains(transient.activeDestination)) {
             transient.activeDestination
         } else {
@@ -231,31 +276,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         MusicUiState(
             hasPermission = transient.hasPermission,
-            isScanning = core.isScanning,
-            searchQuery = transient.searchQuery,
+            isScanning = lib.isScanning,
+            searchQuery = lib.searchQuery,
             activeDestination = safeDestination,
             settingsSubPage = transient.settingsSubPage,
-            selectedAlbumId = transient.selectedAlbumId?.takeIf { id -> albums.any { it.albumId == id } },
-            selectedArtistName = transient.selectedArtistName?.takeIf { n -> artists.any { it.name == n } },
-            selectedFolderPath = transient.selectedFolderPath?.takeIf { p -> folders.any { it.path == p } },
-            selectedPlaylistId = transient.selectedPlaylistId?.takeIf { pid -> collections.playlists.any { it.id == pid } },
-            allTracks = tracks,
-            filteredTracks = filtered,
-            albums = albums,
-            artists = artists,
-            folders = folders,
-            favoriteIds = collections.favoriteIds,
-            favoriteTracks = favoriteTracks,
-            playlists = collections.playlists,
+            selectedAlbumId = transient.selectedAlbumId?.takeIf { id -> indexed.albums.any { it.albumId == id } },
+            selectedArtistName = transient.selectedArtistName?.takeIf { n -> indexed.artists.any { it.name == n } },
+            selectedFolderPath = transient.selectedFolderPath?.takeIf { p -> indexed.folders.any { it.path == p } },
+            selectedPlaylistId = transient.selectedPlaylistId,
+            allTracks = indexed.tracks,
+            filteredTracks = lib.filteredTracks,
+            albums = indexed.albums,
+            artists = indexed.artists,
+            folders = indexed.folders,
             currentTrack = activeTrack,
-            playback = core.playback,
-            settings = core.settings,
+            playback = playback,
+            settings = settings,
             equalizer = custom.equalizer,
             eqCapabilities = custom.capabilities,
             miniPlayerConfig = custom.miniPlayer,
-            navConfig = sanitizedNav,
+            navConfig = custom.navConfig,
             appIconConfig = custom.appIconConfig,
             statusMessage = transient.statusMessage,
+        )
+    }.combine(collectionsFlow) { state, collections ->
+        state.copy(
+            favoriteIds = collections.favoriteIds,
+            favoriteTracks = collections.favoriteTracks,
+            playlists = collections.playlists,
+            selectedPlaylistId = state.selectedPlaylistId?.takeIf { pid ->
+                collections.playlists.any { it.id == pid }
+            },
         )
     }.stateIn(
         scope = viewModelScope,
@@ -271,6 +322,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 libraryRepository.refreshOnStartOrResume(force = true)
             }
         }
+    }
+
+    fun setUiForeground(foreground: Boolean) {
+        playbackController.setUiForeground(foreground)
     }
 
     fun onPermissionUpdated(granted: Boolean) {
@@ -301,7 +356,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSearchQuery(query: String) {
-        _transientState.update { it.copy(searchQuery = query) }
+        _searchQuery.value = query
     }
 
     fun selectDestination(destination: NavDestination) {

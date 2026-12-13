@@ -59,7 +59,7 @@ class AppIconManager(context: Context) {
         }
     }
 
-    fun decodeSampledBitmapFromUri(uri: Uri, maxDimen: Int = 1024): Bitmap? {
+    fun decodeSampledBitmapFromUri(uri: Uri, maxDimen: Int = 512): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             appContext.contentResolver.openInputStream(uri)?.use {

@@ -50,9 +50,11 @@ import com.example.model.MiniPlayerPreset
 import com.example.model.MiniPlayerTheme
 import com.example.model.MiniProgressStyle
 import com.example.model.MiniTextAlignment
+import com.example.playback.PlaybackPositionState
 import com.example.playback.PlaybackStateSnapshot
 import com.example.ui.components.ConfigurableMiniPlayer
 import com.example.ui.components.liquidGlassSurface
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 @Composable
@@ -69,6 +71,7 @@ fun MiniPlayerSettingsScreen(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onResetDefault: () -> Unit,
+    positionFlow: StateFlow<PlaybackPositionState>? = null,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         SubPageTopBar(
@@ -121,6 +124,7 @@ fun MiniPlayerSettingsScreen(
                 settings = audioSettings,
                 config = config,
                 imageLoader = imageLoader,
+                positionFlow = positionFlow,
                 onTogglePlayPause = onTogglePlayPause,
                 onSkipNext = onSkipNext,
                 onSkipPrevious = onSkipPrevious,

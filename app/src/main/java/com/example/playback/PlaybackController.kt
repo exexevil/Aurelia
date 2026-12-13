@@ -24,18 +24,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+/**
+ * Discrete playback state (play/pause, active track, shuffle/repeat).
+ * Separated from [PlaybackPositionState] so high-frequency progress ticks
+ * never trigger recompositions across the library or player chrome.
+ */
 @Immutable
 data class PlaybackStateSnapshot(
     val currentMediaId: String? = null,
     val isPlaying: Boolean = false,
     val playbackState: Int = Player.STATE_IDLE,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val hasQueue: Boolean = false,
     val isConnected: Boolean = false,
+)
+
+@Immutable
+data class PlaybackPositionState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
 )
 
 class PlaybackController(
@@ -48,16 +58,23 @@ class PlaybackController(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var positionTickerJob: Job? = null
+    private var queueBuildJob: Job? = null
+
+    private var isUiForeground: Boolean = true
+    private var lastQueueTrackIds: List<Long> = emptyList()
 
     private val _state = MutableStateFlow(PlaybackStateSnapshot())
     val state: StateFlow<PlaybackStateSnapshot> = _state.asStateFlow()
+
+    private val _positionState = MutableStateFlow(PlaybackPositionState())
+    val positionState: StateFlow<PlaybackPositionState> = _positionState.asStateFlow()
 
     private var pendingQueueAction: ((MediaController) -> Unit)? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncSnapshot()
-            if (isPlaying) startPositionTicker() else stopPositionTicker()
+            updateTickerState()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -66,6 +83,7 @@ class PlaybackController(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncSnapshot()
+            updateTickerState()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -81,7 +99,7 @@ class PlaybackController(
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
-            syncSnapshot()
+            syncPositionOnly()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -115,7 +133,7 @@ class PlaybackController(
                     mediaController = controller
                     controller.addListener(playerListener)
                     syncSnapshot()
-                    if (controller.isPlaying) startPositionTicker()
+                    updateTickerState()
                     pendingQueueAction?.invoke(controller)
                     pendingQueueAction = null
                 } catch (_: Exception) {
@@ -126,6 +144,15 @@ class PlaybackController(
         )
     }
 
+    fun setUiForeground(foreground: Boolean) {
+        if (isUiForeground == foreground) return
+        isUiForeground = foreground
+        if (foreground) {
+            syncSnapshot()
+        }
+        updateTickerState()
+    }
+
     fun playQueue(
         tracks: List<AudioTrack>,
         startIndex: Int,
@@ -134,20 +161,52 @@ class PlaybackController(
     ) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        val action: (MediaController) -> Unit = { controller ->
-            val mediaItems = tracks.map { it.toMediaItem() }
-            controller.playbackParameters = PlaybackParameters(speed, effectivePitch)
-            controller.setMediaItems(mediaItems, safeIndex, 0L)
-            controller.prepare()
+        val requestedIds = tracks.map { it.id }
+
+        val controller = mediaController
+        // Fast path: if the exact same queue is already loaded, seek directly without rebuilding MediaItems
+        if (controller != null &&
+            controller.mediaItemCount == requestedIds.size &&
+            lastQueueTrackIds == requestedIds
+        ) {
+            queueBuildJob?.cancel()
+            val params = PlaybackParameters(speed, effectivePitch)
+            if (controller.playbackParameters != params) {
+                controller.playbackParameters = params
+            }
+            controller.seekTo(safeIndex, 0L)
+            if (controller.playbackState == Player.STATE_IDLE) {
+                controller.prepare()
+            }
             controller.play()
             syncSnapshot()
+            return
         }
-        val controller = mediaController
-        if (controller != null) {
-            action(controller)
-        } else {
-            pendingQueueAction = action
-            connect()
+
+        queueBuildJob?.cancel()
+        queueBuildJob = scope.launch {
+            val mediaItems = if (tracks.size > 150) {
+                withContext(Dispatchers.Default) { tracks.map { it.toMediaItem() } }
+            } else {
+                tracks.map { it.toMediaItem() }
+            }
+
+            val action: (MediaController) -> Unit = { mc ->
+                lastQueueTrackIds = requestedIds
+                mc.playbackParameters = PlaybackParameters(speed, effectivePitch)
+                mc.setMediaItems(mediaItems, safeIndex, 0L)
+                mc.prepare()
+                mc.play()
+                syncSnapshot()
+            }
+
+            val active = mediaController
+            if (active != null) {
+                action(active)
+            } else {
+                pendingQueueAction = action
+                connect()
+            }
         }
     }
 
@@ -167,7 +226,7 @@ class PlaybackController(
         val controller = mediaController ?: return
         val clamped = positionMs.coerceIn(0L, controller.duration.coerceAtLeast(0L))
         controller.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        _positionState.update { it.copy(positionMs = clamped) }
     }
 
     fun skipToNext() {
@@ -185,6 +244,7 @@ class PlaybackController(
         val controller = mediaController ?: return
         if (controller.currentPosition > 3_500L) {
             controller.seekTo(0L)
+            _positionState.update { it.copy(positionMs = 0L) }
         } else if (controller.hasPreviousMediaItem()) {
             controller.seekToPreviousMediaItem()
             controller.play()
@@ -196,38 +256,64 @@ class PlaybackController(
 
     fun applyPlaybackParameters(speed: Float, effectivePitch: Float) {
         val controller = mediaController ?: return
-        controller.playbackParameters = PlaybackParameters(
+        val target = PlaybackParameters(
             speed.coerceIn(0.25f, 4.0f),
             effectivePitch.coerceIn(0.25f, 4.0f)
         )
+        if (controller.playbackParameters != target) {
+            controller.playbackParameters = target
+        }
     }
 
     fun setShuffleEnabled(enabled: Boolean) {
-        mediaController?.shuffleModeEnabled = enabled
+        val controller = mediaController
+        if (controller != null && controller.shuffleModeEnabled != enabled) {
+            controller.shuffleModeEnabled = enabled
+        }
         _state.update { it.copy(shuffleEnabled = enabled) }
     }
 
     fun setRepeatMode(mode: Int) {
-        mediaController?.repeatMode = mode
+        val controller = mediaController
+        if (controller != null && controller.repeatMode != mode) {
+            controller.repeatMode = mode
+        }
         _state.update { it.copy(repeatMode = mode) }
     }
 
     private fun syncSnapshot() {
         val controller = mediaController ?: return
-        val duration = controller.duration.takeIf { it > 0L } ?: 0L
-        val position = controller.currentPosition.coerceAtLeast(0L)
         _state.update {
             it.copy(
                 currentMediaId = controller.currentMediaItem?.mediaId,
                 isPlaying = controller.isPlaying,
                 playbackState = controller.playbackState,
-                positionMs = position,
-                durationMs = duration,
                 shuffleEnabled = controller.shuffleModeEnabled,
                 repeatMode = controller.repeatMode,
                 hasQueue = controller.mediaItemCount > 0,
                 isConnected = true,
             )
+        }
+        syncPositionOnly()
+    }
+
+    private fun syncPositionOnly() {
+        val controller = mediaController ?: return
+        val dur = controller.duration.takeIf { it > 0L } ?: _positionState.value.durationMs
+        val pos = controller.currentPosition.coerceAtLeast(0L)
+        _positionState.update {
+            if (it.positionMs != pos || it.durationMs != dur) {
+                PlaybackPositionState(positionMs = pos, durationMs = dur)
+            } else it
+        }
+    }
+
+    private fun updateTickerState() {
+        val shouldTick = isUiForeground && (mediaController?.isPlaying == true)
+        if (shouldTick) {
+            startPositionTicker()
+        } else {
+            stopPositionTicker()
         }
     }
 
@@ -236,18 +322,10 @@ class PlaybackController(
         positionTickerJob = scope.launch {
             while (isActive) {
                 val controller = mediaController
-                if (controller != null && controller.isPlaying) {
-                    val pos = controller.currentPosition.coerceAtLeast(0L)
-                    val dur = controller.duration.takeIf { it > 0L } ?: _state.value.durationMs
-                    _state.update {
-                        if (it.positionMs != pos || it.durationMs != dur) {
-                            it.copy(positionMs = pos, durationMs = dur)
-                        } else {
-                            it
-                        }
-                    }
+                if (controller != null && controller.isPlaying && isUiForeground) {
+                    syncPositionOnly()
                 }
-                delay(200L)
+                delay(250L)
             }
         }
     }
@@ -258,6 +336,7 @@ class PlaybackController(
     }
 
     fun release() {
+        queueBuildJob?.cancel()
         stopPositionTicker()
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }

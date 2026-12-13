@@ -257,16 +257,21 @@ private fun LibraryHeader(
     onSearchQueryChange: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val spinTransition = rememberInfiniteTransition(label = "refresh_spin")
-    val rotation by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "refresh_angle"
-    )
+    val rotation = if (isScanning) {
+        val spinTransition = rememberInfiniteTransition(label = "refresh_spin")
+        val animRot by spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "refresh_angle"
+        )
+        animRot
+    } else {
+        0f
+    }
 
     Column(
         modifier = Modifier
@@ -747,6 +752,7 @@ private fun AlbumGridCard(
             track = album.tracks.firstOrNull(),
             imageLoader = imageLoader,
             shape = RoundedCornerShape(16.dp),
+            targetSizePx = 384,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)

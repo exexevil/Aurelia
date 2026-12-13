@@ -100,9 +100,16 @@ class MusicPlaybackService : MediaSessionService() {
             settingsRepo.settingsFlow
                 .distinctUntilChanged()
                 .collect { saved ->
-                    player.playbackParameters = PlaybackParameters(saved.speed, saved.effectivePitch)
-                    player.shuffleModeEnabled = saved.shuffleEnabled
-                    player.repeatMode = saved.repeatMode
+                    val targetParams = PlaybackParameters(saved.speed, saved.effectivePitch)
+                    if (player.playbackParameters != targetParams) {
+                        player.playbackParameters = targetParams
+                    }
+                    if (player.shuffleModeEnabled != saved.shuffleEnabled) {
+                        player.shuffleModeEnabled = saved.shuffleEnabled
+                    }
+                    if (player.repeatMode != saved.repeatMode) {
+                        player.repeatMode = saved.repeatMode
+                    }
                 }
         }
 
@@ -111,9 +118,6 @@ class MusicPlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect { eq ->
                     stereoBalanceProcessor.setBalance(if (eq.enabled) eq.balance else 0f)
-                    if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET && player.audioSessionId > 0) {
-                        audioEffectsManager.attachToSession(player.audioSessionId)
-                    }
                     audioEffectsManager.applySettings(eq)
                 }
         }

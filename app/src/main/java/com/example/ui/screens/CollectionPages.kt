@@ -161,6 +161,7 @@ fun HomeDestinationPage(
                     track = currentTrack ?: allTracks.first(),
                     imageLoader = imageLoader,
                     shape = RoundedCornerShape(18.dp),
+                    targetSizePx = 384,
                     modifier = Modifier.size(84.dp)
                 )
             }
@@ -193,6 +194,7 @@ fun HomeDestinationPage(
                                 track = fav,
                                 imageLoader = imageLoader,
                                 shape = RoundedCornerShape(12.dp),
+                                targetSizePx = 384,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(104.dp)
@@ -493,7 +495,9 @@ fun PlaylistsDestinationPage(
             }
         } else {
             items(items = playlists, key = { it.id }) { playlist ->
-                val resolvedTracks = playlist.trackIds.mapNotNull { trackMap[it] }
+                val resolvedTracks = remember(playlist.trackIds, trackMap) {
+                    playlist.trackIds.mapNotNull { trackMap[it] }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -45,8 +45,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -131,10 +133,24 @@ fun AureliaApp(viewModel: MusicViewModel) {
         }
     }
 
+    var isForeground by remember { mutableStateOf(true) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onForegroundResumed()
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    isForeground = true
+                    viewModel.setUiForeground(true)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isForeground = true
+                    viewModel.setUiForeground(true)
+                    viewModel.onForegroundResumed()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isForeground = false
+                    viewModel.setUiForeground(false)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -172,7 +188,10 @@ fun AureliaApp(viewModel: MusicViewModel) {
         } else 0.dp
         val bottomPadding = miniBarAllowance + navBarAllowance + 12.dp
 
-        LiquidGlassAmbientBackdrop(isPlaying = uiState.playback.isPlaying)
+        LiquidGlassAmbientBackdrop(
+            isPlaying = uiState.playback.isPlaying,
+            isForeground = isForeground
+        )
 
         Box(
             modifier = Modifier
@@ -235,8 +254,10 @@ fun AureliaApp(viewModel: MusicViewModel) {
                             settings = uiState.settings,
                             config = uiState.miniPlayerConfig,
                             imageLoader = imageLoader,
+                            positionFlow = viewModel.playbackPosition,
                             expandProgress = expandProgress,
                             dragHeightPx = dragHeightPx,
+                            isForeground = isForeground,
                             onTogglePlayPause = viewModel::togglePlayPause,
                             onSkipNext = viewModel::skipToNext,
                             onSkipPrevious = viewModel::skipToPrevious,
@@ -272,6 +293,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
                 playlists = uiState.playlists,
                 eqEnabled = uiState.equalizer.enabled,
                 playback = uiState.playback,
+                positionFlow = viewModel.playbackPosition,
                 settings = uiState.settings,
                 imageLoader = imageLoader,
                 expandProgress = expandProgress,
