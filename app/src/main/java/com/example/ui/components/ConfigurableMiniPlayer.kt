@@ -13,7 +13,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,10 +41,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +51,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -101,7 +103,6 @@ fun ConfigurableMiniPlayer(
 ) {
     val scope = rememberCoroutineScope()
     val horizontalOffset = remember { Animatable(0f) }
-    var gestureAxis by remember { mutableStateOf<Int?>(null) }
 
     val displayTitle = track?.title ?: "Midnight Echoes"
     val displayArtist = track?.artist ?: "Aurelia Studio"
@@ -185,61 +186,84 @@ fun ConfigurableMiniPlayer(
 
     val gestureModifier = if (!isPreviewMode && expandProgress != null) {
         Modifier.pointerInput(dragHeightPx) {
-            detectDragGestures(
-                onDragStart = { gestureAxis = null },
-                onDrag = { change, dragAmount ->
-                    val axis = gestureAxis ?: when {
-                        abs(dragAmount.x) > abs(dragAmount.y) && abs(dragAmount.x) > 4f -> 1
-                        abs(dragAmount.y) > abs(dragAmount.x) && abs(dragAmount.y) > 4f -> 2
-                        else -> null
-                    }.also { gestureAxis = it }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var axis: Int? = null // 1 = horizontal skip, 2 = vertical expand
+                var totalDx = 0f
+                var totalDy = 0f
+                val velocityTracker = VelocityTracker()
+                velocityTracker.addPosition(down.uptimeMillis, down.position)
 
-                    if (axis == 1) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        when (axis) {
+                            1 -> {
+                                val dx = horizontalOffset.value
+                                scope.launch {
+                                    when {
+                                        dx < -90f -> onSkipNext()
+                                        dx > 90f -> onSkipPrevious()
+                                    }
+                                    horizontalOffset.animateTo(
+                                        0f,
+                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                                    )
+                                }
+                            }
+                            2 -> {
+                                val velY = velocityTracker.calculateVelocity().y
+                                val target = if (velY < -600f || (expandProgress.value > 0.20f && velY <= 400f)) 1f else 0f
+                                val initVel = (-velY / dragHeightPx.coerceAtLeast(300f)).coerceIn(-8f, 8f)
+                                scope.launch {
+                                    expandProgress.animateTo(
+                                        targetValue = target,
+                                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 440f),
+                                        initialVelocity = initVel
+                                    )
+                                }
+                            }
+                        }
+                        break
+                    }
+
+                    val delta = change.positionChange()
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                    if (axis == null) {
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        val touchSlop = viewConfiguration.touchSlop
+                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
+                            axis = 1
+                            change.consume()
+                            scope.launch {
+                                horizontalOffset.snapTo(totalDx.coerceIn(-220f, 220f))
+                            }
+                        } else if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
+                            axis = 2
+                            change.consume()
+                            val deltaProgress = (-totalDy) / dragHeightPx.coerceAtLeast(300f)
+                            scope.launch {
+                                expandProgress.snapTo((expandProgress.value + deltaProgress).coerceIn(0f, 1f))
+                            }
+                        }
+                    } else if (axis == 1) {
                         change.consume()
                         scope.launch {
-                            val next = (horizontalOffset.value + dragAmount.x).coerceIn(-220f, 220f)
+                            val next = (horizontalOffset.value + delta.x).coerceIn(-220f, 220f)
                             horizontalOffset.snapTo(next)
                         }
                     } else if (axis == 2) {
                         change.consume()
-                        val deltaProgress = (-dragAmount.y) / dragHeightPx.coerceAtLeast(300f)
+                        val deltaProgress = (-delta.y) / dragHeightPx.coerceAtLeast(300f)
                         scope.launch {
                             expandProgress.snapTo((expandProgress.value + deltaProgress).coerceIn(0f, 1f))
                         }
                     }
-                },
-                onDragEnd = {
-                    if (gestureAxis == 1) {
-                        val dx = horizontalOffset.value
-                        scope.launch {
-                            when {
-                                dx < -90f -> onSkipNext()
-                                dx > 90f -> onSkipPrevious()
-                            }
-                            horizontalOffset.animateTo(
-                                0f,
-                                spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-                            )
-                        }
-                    } else if (gestureAxis == 2) {
-                        scope.launch {
-                            val target = if (expandProgress.value > 0.22f) 1f else 0f
-                            expandProgress.animateTo(
-                                target,
-                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
-                            )
-                        }
-                    }
-                    gestureAxis = null
-                },
-                onDragCancel = {
-                    scope.launch {
-                        horizontalOffset.animateTo(0f)
-                        expandProgress.animateTo(if (expandProgress.value > 0.5f) 1f else 0f)
-                    }
-                    gestureAxis = null
                 }
-            )
+            }
         }
     } else Modifier
 

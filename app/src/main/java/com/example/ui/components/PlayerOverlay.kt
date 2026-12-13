@@ -9,10 +9,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,14 +85,22 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -109,11 +117,27 @@ import com.example.ui.theme.LocalLiquidGlassPalette
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val PRECOMPUTED_WAVEFORM_HEIGHTS = FloatArray(42) { i ->
     0.30f + 0.65f * abs(sin(i * 0.72f + 0.4f))
+}
+
+private val SHEET_ROUNDED_SHAPE = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+
+internal object SheetDismissMath {
+    const val DISMISS_DISTANCE_FRACTION = 0.22f
+    const val DISMISS_VELOCITY_PX_PER_SEC = 750f
+    const val CANCEL_UP_VELOCITY_PX_PER_SEC = -450f
+
+    fun shouldDismiss(
+        expandProgress: Float,
+        velocityYPxPerSec: Float,
+    ): Boolean {
+        if (velocityYPxPerSec >= DISMISS_VELOCITY_PX_PER_SEC) return true
+        if (velocityYPxPerSec <= CANCEL_UP_VELOCITY_PX_PER_SEC) return false
+        return expandProgress < (1f - DISMISS_DISTANCE_FRACTION)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,12 +173,16 @@ fun FullScreenPlayerSheet(
 ) {
     val glass = LocalLiquidGlassPalette.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
 
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showPitchSheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
 
-    if (expandProgress.value > 0.5f) {
+    val isSheetExpanded by remember(expandProgress) {
+        derivedStateOf { expandProgress.value > 0.5f }
+    }
+    if (isSheetExpanded) {
         BackHandler(onBack = onCollapse)
     }
 
@@ -171,18 +199,147 @@ fun FullScreenPlayerSheet(
         val totalHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
         val isWideLayout = maxWidth > 680.dp
         val isCompactHeight = maxHeight < 740.dp
-        val progress = expandProgress.value.coerceIn(0f, 1f)
+        val scrollState = rememberScrollState()
 
-        val cornerDp = lerp(28f, 0f, progress).dp
-        val sheetAlpha = (progress * 1.35f).coerceIn(0f, 1f)
+        val applyDragDelta: (Float) -> Unit = remember(totalHeightPx, expandProgress) {
+            { deltaY ->
+                val next = (expandProgress.value - (deltaY / totalHeightPx)).coerceIn(0f, 1f)
+                scope.launch { expandProgress.snapTo(next) }
+            }
+        }
+
+        val settleSheet: (Float) -> Unit = remember(totalHeightPx, expandProgress) {
+            { velocityYPxPerSec ->
+                val shouldDismiss = SheetDismissMath.shouldDismiss(
+                    expandProgress = expandProgress.value,
+                    velocityYPxPerSec = velocityYPxPerSec
+                )
+                val target = if (shouldDismiss) 0f else 1f
+                val initialProgressVelocity = (-velocityYPxPerSec / totalHeightPx).coerceIn(-8f, 8f)
+                scope.launch {
+                    expandProgress.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(
+                            dampingRatio = 0.88f,
+                            stiffness = 440f
+                        ),
+                        initialVelocity = initialProgressVelocity
+                    )
+                }
+            }
+        }
+
+        val sheetNestedScroll = remember(totalHeightPx, scrollState, expandProgress) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    if (expandProgress.value < 0.999f && available.y != 0f) {
+                        applyDragDelta(available.y)
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    if (available.y > 0f) {
+                        applyDragDelta(available.y)
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    val pullingSheet = expandProgress.value < 0.999f
+                    val fastDownFromTop = scrollState.value == 0 &&
+                        available.y >= SheetDismissMath.DISMISS_VELOCITY_PX_PER_SEC
+                    if (pullingSheet || fastDownFromTop) {
+                        settleSheet(available.y)
+                        return available
+                    }
+                    return Velocity.Zero
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (expandProgress.value < 0.999f) {
+                        settleSheet(available.y)
+                        return available
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .offset { IntOffset(x = 0, y = ((1f - progress) * totalHeightPx).roundToInt()) }
-                .graphicsLayer { alpha = sheetAlpha }
-                .clip(RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp))
+                .graphicsLayer {
+                    val p = expandProgress.value.coerceIn(0f, 1f)
+                    val s = lerp(0.95f, 1f, p)
+                    translationY = (1f - p) * totalHeightPx
+                    scaleX = s
+                    scaleY = s
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                    alpha = (p * 1.45f).coerceIn(0f, 1f)
+                    shape = if (p < 0.995f) SHEET_ROUNDED_SHAPE else RectangleShape
+                    clip = p < 0.995f
+                }
                 .background(sheetBackdropBrush)
+                .nestedScroll(sheetNestedScroll)
+                .pointerInput(totalHeightPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var activeDrag = false
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (activeDrag) {
+                                    settleSheet(velocityTracker.calculateVelocity().y)
+                                }
+                                break
+                            }
+                            if (change.isConsumed) {
+                                if (activeDrag) {
+                                    settleSheet(velocityTracker.calculateVelocity().y)
+                                }
+                                break
+                            }
+
+                            val delta = change.positionChange()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                            if (!activeDrag) {
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                val touchSlop = viewConfiguration.touchSlop
+                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
+                                    if (totalDy > 0f || expandProgress.value < 0.999f) {
+                                        activeDrag = true
+                                        change.consume()
+                                        applyDragDelta(totalDy)
+                                    } else {
+                                        break
+                                    }
+                                } else if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy)) {
+                                    break
+                                }
+                            } else {
+                                change.consume()
+                                applyDragDelta(delta.y)
+                            }
+                        }
+                    }
+                }
                 .testTag("full_screen_player")
         ) {
             Column(
@@ -194,8 +351,6 @@ fun FullScreenPlayerSheet(
                 PlayerTopBar(
                     track = track,
                     settings = settings,
-                    dragHeightPx = totalHeightPx,
-                    expandProgress = expandProgress,
                     onCollapse = onCollapse,
                     onOpenSpeedSheet = { showSpeedSheet = true },
                     onOpenPitchSheet = { showPitchSheet = true },
@@ -219,7 +374,6 @@ fun FullScreenPlayerSheet(
                                 isPlaying = playback.isPlaying,
                                 imageLoader = imageLoader,
                                 artworkSizeDp = 280.dp,
-                                dragHeightPx = totalHeightPx,
                                 expandProgress = expandProgress,
                                 onSkipNext = onSkipNext,
                                 onSkipPrevious = onSkipPrevious
@@ -229,7 +383,7 @@ fun FullScreenPlayerSheet(
                         Column(
                             modifier = Modifier
                                 .weight(1.1f)
-                                .verticalScroll(rememberScrollState()),
+                                .verticalScroll(scrollState),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             TrackTitleActionRow(
@@ -269,7 +423,7 @@ fun FullScreenPlayerSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(scrollState)
                             .padding(horizontal = 24.dp)
                             .padding(bottom = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -283,7 +437,6 @@ fun FullScreenPlayerSheet(
                             isPlaying = playback.isPlaying,
                             imageLoader = imageLoader,
                             artworkSizeDp = artworkDp,
-                            dragHeightPx = totalHeightPx,
                             expandProgress = expandProgress,
                             onSkipNext = onSkipNext,
                             onSkipPrevious = onSkipPrevious
@@ -374,44 +527,16 @@ fun FullScreenPlayerSheet(
 private fun PlayerTopBar(
     track: AudioTrack,
     settings: AudioSettings,
-    dragHeightPx: Float,
-    expandProgress: Animatable<Float, *>,
     onCollapse: () -> Unit,
     onOpenSpeedSheet: () -> Unit,
     onOpenPitchSheet: () -> Unit,
     onResetAllTuning: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(dragHeightPx) {
-                detectVerticalDragGestures(
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        val delta = (-dragAmount) / dragHeightPx
-                        scope.launch {
-                            expandProgress.snapTo((expandProgress.value + delta).coerceIn(0f, 1f))
-                        }
-                    },
-                    onDragEnd = {
-                        scope.launch {
-                            val target = if (expandProgress.value > 0.72f) 1f else 0f
-                            expandProgress.animateTo(
-                                target,
-                                spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
-                            )
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            expandProgress.animateTo(if (expandProgress.value > 0.5f) 1f else 0f)
-                        }
-                    }
-                )
-            }
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -585,14 +710,12 @@ private fun GestureArtworkShowcase(
     isPlaying: Boolean,
     imageLoader: ImageLoader,
     artworkSizeDp: androidx.compose.ui.unit.Dp,
-    dragHeightPx: Float,
     expandProgress: Animatable<Float, *>,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val horizontalOffset = remember { Animatable(0f) }
-    var dragAxis by remember { mutableStateOf<Int?>(null) }
 
     val playingScale by animateFloatAsState(
         targetValue = if (isPlaying) 1.0f else 0.94f,
@@ -606,70 +729,73 @@ private fun GestureArtworkShowcase(
     Box(
         modifier = Modifier
             .size(artworkSizeDp)
-            .pointerInput(track.id, dragHeightPx) {
-                detectDragGestures(
-                    onDragStart = { dragAxis = null },
-                    onDrag = { change, dragAmount ->
-                        val axis = dragAxis ?: when {
-                            abs(dragAmount.x) > abs(dragAmount.y) && abs(dragAmount.x) > 5f -> 1
-                            abs(dragAmount.y) > abs(dragAmount.x) && abs(dragAmount.y) > 5f -> 2
-                            else -> null
-                        }.also { dragAxis = it }
+            .pointerInput(track.id) {
+                // Directional horizontal swipe: vertical drags pass cleanly to sheet dismissal
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var horizontalLocked = false
+                    var totalDx = 0f
+                    var totalDy = 0f
 
-                        if (axis == 1) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (horizontalLocked) {
+                                val dx = horizontalOffset.value
+                                scope.launch {
+                                    when {
+                                        dx < -110f -> onSkipNext()
+                                        dx > 110f -> onSkipPrevious()
+                                    }
+                                    horizontalOffset.animateTo(
+                                        0f,
+                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+                                    )
+                                }
+                            }
+                            break
+                        }
+                        if (change.isConsumed) {
+                            if (horizontalLocked) {
+                                scope.launch { horizontalOffset.animateTo(0f) }
+                            }
+                            break
+                        }
+
+                        val delta = change.positionChange()
+                        if (!horizontalLocked) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val touchSlop = viewConfiguration.touchSlop
+                            if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.2f) {
+                                horizontalLocked = true
+                                change.consume()
+                                scope.launch {
+                                    horizontalOffset.snapTo(totalDx.coerceIn(-360f, 360f))
+                                }
+                            } else if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
+                                // Vertical gesture — do not consume so sheet dismiss handles it from artwork!
+                                break
+                            }
+                        } else {
                             change.consume()
                             scope.launch {
-                                val next = (horizontalOffset.value + dragAmount.x)
-                                    .coerceIn(-360f, 360f)
+                                val next = (horizontalOffset.value + delta.x).coerceIn(-360f, 360f)
                                 horizontalOffset.snapTo(next)
                             }
-                        } else if (axis == 2) {
-                            change.consume()
-                            val delta = (-dragAmount.y) / dragHeightPx
-                            scope.launch {
-                                expandProgress.snapTo((expandProgress.value + delta).coerceIn(0f, 1f))
-                            }
                         }
-                    },
-                    onDragEnd = {
-                        if (dragAxis == 1) {
-                            val dx = horizontalOffset.value
-                            scope.launch {
-                                when {
-                                    dx < -110f -> onSkipNext()
-                                    dx > 110f -> onSkipPrevious()
-                                }
-                                horizontalOffset.animateTo(
-                                    0f,
-                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy)
-                                )
-                            }
-                        } else if (dragAxis == 2) {
-                            scope.launch {
-                                val target = if (expandProgress.value > 0.72f) 1f else 0f
-                                expandProgress.animateTo(
-                                    target,
-                                    spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
-                                )
-                            }
-                        }
-                        dragAxis = null
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            horizontalOffset.animateTo(0f)
-                            expandProgress.animateTo(if (expandProgress.value > 0.5f) 1f else 0f)
-                        }
-                        dragAxis = null
                     }
-                )
+                }
             }
             .graphicsLayer {
+                val p = expandProgress.value.coerceIn(0f, 1f)
+                val sheetFollowScale = lerp(0.86f, 1f, p)
                 translationX = horizontalOffset.value
                 rotationZ = (horizontalOffset.value / 38f).coerceIn(-8f, 8f)
                 alpha = 1f - (abs(horizontalOffset.value) / 520f).coerceIn(0f, 0.35f)
-                scaleX = playingScale
-                scaleY = playingScale
+                scaleX = playingScale * sheetFollowScale
+                scaleY = playingScale * sheetFollowScale
             }
             .liquidGlassSurface(
                 shape = RoundedCornerShape(32.dp),
@@ -807,21 +933,50 @@ private fun PlaybackTimeline(
                             }
                         }
                         .pointerInput(safeDuration) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { offset ->
-                                    isScrubbing = true
-                                    scrubFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                },
-                                onHorizontalDrag = { change, _ ->
-                                    change.consume()
-                                    scrubFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                },
-                                onDragEnd = {
-                                    isScrubbing = false
-                                    onSeekTo((scrubFraction * safeDuration).toLong())
-                                },
-                                onDragCancel = { isScrubbing = false }
-                            )
+                            // Strictly directional horizontal scrubbing so vertical drags dismiss the sheet cleanly
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var scrubbing = false
+                                var totalDx = 0f
+                                var totalDy = 0f
+
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (scrubbing) {
+                                            isScrubbing = false
+                                            onSeekTo((scrubFraction * safeDuration).toLong())
+                                        }
+                                        break
+                                    }
+                                    if (change.isConsumed) {
+                                        if (scrubbing) {
+                                            isScrubbing = false
+                                        }
+                                        break
+                                    }
+
+                                    val delta = change.positionChange()
+                                    if (!scrubbing) {
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                            scrubbing = true
+                                            isScrubbing = true
+                                            change.consume()
+                                            scrubFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        } else if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
+                                            // Vertical drag wins -> pass through to sheet dismissal without seeking
+                                            break
+                                        }
+                                    } else {
+                                        change.consume()
+                                        scrubFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    }
+                                }
+                            }
                         }
                         .testTag("playback_timeline_slider"),
                     contentAlignment = Alignment.Center

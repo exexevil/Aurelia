@@ -229,13 +229,20 @@ fun HomeDestinationPage(
             )
         }
 
-        items(items = recentTracks, key = { "recent_${it.id}" }) { track ->
+        items(
+            items = recentTracks,
+            key = { "recent_${it.id}" },
+            contentType = { "track_row" }
+        ) { track ->
+            val onItemClick = remember(track.id, recentTracks, onTrackClick) {
+                { onTrackClick(track, recentTracks) }
+            }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrack?.id,
                 isPlaying = isPlaying && track.id == currentTrack?.id,
                 imageLoader = imageLoader,
-                onClick = { onTrackClick(track, recentTracks) }
+                onClick = onItemClick
             )
         }
     }
@@ -254,7 +261,9 @@ fun ArtistsDestinationPage(
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val selected = artists.firstOrNull { it.name == selectedArtistName }
+    val selected = remember(artists, selectedArtistName) {
+        artists.firstOrNull { it.name == selectedArtistName }
+    }
     if (selected != null) {
         BackHandler(onBack = onBackFromDetail)
         DetailTrackList(
@@ -291,12 +300,19 @@ fun ArtistsDestinationPage(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(items = artists, key = { it.name }) { artist ->
+        items(
+            items = artists,
+            key = { it.name },
+            contentType = { "artist_row" }
+        ) { artist ->
+            val onArtistItemClick = remember(artist.name, onArtistClick) {
+                { onArtistClick(artist.name) }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .liquidGlassSurface(shape = RoundedCornerShape(20.dp))
-                    .clickable { onArtistClick(artist.name) }
+                    .clickable(onClick = onArtistItemClick)
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -389,13 +405,20 @@ fun FavoritesDestinationPage(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(items = favoriteTracks, key = { it.id }) { track ->
+        items(
+            items = favoriteTracks,
+            key = { it.id },
+            contentType = { "track_row" }
+        ) { track ->
+            val onItemClick = remember(track.id, favoriteTracks, onTrackClick) {
+                { onTrackClick(track, favoriteTracks) }
+            }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
                 imageLoader = imageLoader,
-                onClick = { onTrackClick(track, favoriteTracks) }
+                onClick = onItemClick
             )
         }
     }
@@ -421,7 +444,9 @@ fun PlaylistsDestinationPage(
     var editingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     val trackMap = remember(allTracks) { allTracks.associateBy { it.id } }
 
-    val selected = playlists.firstOrNull { it.id == selectedPlaylistId }
+    val selected = remember(playlists, selectedPlaylistId) {
+        playlists.firstOrNull { it.id == selectedPlaylistId }
+    }
     if (selected != null) {
         BackHandler(onBack = onBackFromDetail)
         val tracks = remember(selected, trackMap) {
@@ -494,7 +519,11 @@ fun PlaylistsDestinationPage(
                 }
             }
         } else {
-            items(items = playlists, key = { it.id }) { playlist ->
+            items(
+                items = playlists,
+                key = { it.id },
+                contentType = { "playlist_row" }
+            ) { playlist ->
                 val resolvedTracks = remember(playlist.trackIds, trackMap) {
                     playlist.trackIds.mapNotNull { trackMap[it] }
                 }

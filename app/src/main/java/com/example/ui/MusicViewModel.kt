@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import com.example.AureliaApplication
 import com.example.data.AppIconManager
 import com.example.data.AudioSettingsRepository
 import com.example.data.MusicLibraryRepository
@@ -128,7 +129,8 @@ private data class LibraryViewBundle(
 @OptIn(FlowPreview::class)
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val libraryRepository = MusicLibraryRepository(application)
+    private val libraryRepository: MusicLibraryRepository =
+        (application as? AureliaApplication)?.libraryRepository ?: MusicLibraryRepository(application)
     private val settingsRepository = AudioSettingsRepository(application)
     val appIconManager = AppIconManager(application)
 
@@ -319,7 +321,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepository.migrateLegacyIfNeeded()
             if (libraryRepository.hasAudioPermission()) {
-                libraryRepository.refreshOnStartOrResume(force = true)
+                libraryRepository.refreshOncePerSession()
             }
         }
     }
@@ -332,7 +334,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _transientState.update { it.copy(hasPermission = granted) }
         if (granted) {
             viewModelScope.launch {
-                libraryRepository.refreshOnStartOrResume(force = true)
+                libraryRepository.refreshOncePerSession()
             }
         }
     }
@@ -343,7 +345,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (granted) {
             playbackController.connect()
             viewModelScope.launch {
-                libraryRepository.refreshOnStartOrResume(force = false)
+                libraryRepository.refreshOncePerSession()
             }
         }
     }
@@ -820,7 +822,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         playbackController.release()
-        libraryRepository.release()
         super.onCleared()
     }
 }

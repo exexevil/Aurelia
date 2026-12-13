@@ -12,6 +12,7 @@ import com.example.model.NavDestination
 import com.example.model.NavIconStyle
 import com.example.model.NavItemConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,5 +140,47 @@ class AureliaCustomizationTest {
         assertTrue(pos1 != pos2)
         assertEquals("42", snap.currentMediaId)
         assertTrue(snap.isPlaying)
+    }
+
+    @Test
+    fun `sessionRefreshGuard allows initial refresh exactly once per session`() {
+        val guard = com.example.data.SessionRefreshGuard()
+        assertFalse(guard.hasConsumedInitialRefresh())
+        assertTrue(guard.tryConsumeInitialRefresh())
+        assertTrue(guard.hasConsumedInitialRefresh())
+        assertFalse(guard.tryConsumeInitialRefresh())
+        assertFalse(guard.tryConsumeInitialRefresh())
+    }
+
+    @Test
+    fun `sheetDismissMath handles flick velocity, distance threshold, and upward cancel`() {
+        // Fast downward flick dismisses even when barely dragged
+        assertTrue(
+            com.example.ui.components.SheetDismissMath.shouldDismiss(
+                expandProgress = 0.96f,
+                velocityYPxPerSec = 900f
+            )
+        )
+        // Crossing >22% downward threshold (expandProgress < 0.78) with calm release dismisses
+        assertTrue(
+            com.example.ui.components.SheetDismissMath.shouldDismiss(
+                expandProgress = 0.70f,
+                velocityYPxPerSec = 100f
+            )
+        )
+        // Gentle partial drag above threshold snaps back open
+        assertFalse(
+            com.example.ui.components.SheetDismissMath.shouldDismiss(
+                expandProgress = 0.86f,
+                velocityYPxPerSec = 120f
+            )
+        )
+        // Strong upward flick cancels dismissal even past halfway
+        assertFalse(
+            com.example.ui.components.SheetDismissMath.shouldDismiss(
+                expandProgress = 0.45f,
+                velocityYPxPerSec = -650f
+            )
+        )
     }
 }

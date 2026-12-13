@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -178,7 +179,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val dragHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-        val progress = expandProgress.value.coerceIn(0f, 1f)
+        val isPlayerSheetVisible by remember { derivedStateOf { expandProgress.value > 0.002f } }
         val hasActiveTrack = uiState.currentTrack != null
         val miniBarAllowance = if (hasActiveTrack && !inSettingsSubPage) {
             (uiState.miniPlayerConfig.heightDp + uiState.miniPlayerConfig.bottomSpacingDp).dp
@@ -197,10 +198,11 @@ fun AureliaApp(viewModel: MusicViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val scale = 1f - (0.04f * progress)
+                    val p = expandProgress.value.coerceIn(0f, 1f)
+                    val scale = 1f - (0.04f * p)
                     scaleX = scale
                     scaleY = scale
-                    alpha = 1f - (0.28f * progress)
+                    alpha = 1f - (0.28f * p)
                 }
         ) {
             MainAppViewport(
@@ -226,20 +228,25 @@ fun AureliaApp(viewModel: MusicViewModel) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        alpha = (1f - progress * 2.4f).coerceIn(0f, 1f)
-                        translationY = progress * 60f
+                        val p = expandProgress.value.coerceIn(0f, 1f)
+                        alpha = (1f - p * 1.85f).coerceIn(0f, 1f)
+                        translationY = p * 54f
                     },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val enterTransition = when (uiState.miniPlayerConfig.entryAnimation) {
-                    MiniEntryAnimation.SLIDE -> slideInVertically { it / 2 } + fadeIn()
-                    MiniEntryAnimation.FADE -> fadeIn()
-                    MiniEntryAnimation.SCALE -> scaleIn(initialScale = 0.9f) + fadeIn()
+                val enterTransition = remember(uiState.miniPlayerConfig.entryAnimation) {
+                    when (uiState.miniPlayerConfig.entryAnimation) {
+                        MiniEntryAnimation.SLIDE -> slideInVertically { it / 2 } + fadeIn()
+                        MiniEntryAnimation.FADE -> fadeIn()
+                        MiniEntryAnimation.SCALE -> scaleIn(initialScale = 0.9f) + fadeIn()
+                    }
                 }
-                val exitTransition = when (uiState.miniPlayerConfig.entryAnimation) {
-                    MiniEntryAnimation.SLIDE -> slideOutVertically { it / 2 } + fadeOut()
-                    MiniEntryAnimation.FADE -> fadeOut()
-                    MiniEntryAnimation.SCALE -> scaleOut(targetScale = 0.9f) + fadeOut()
+                val exitTransition = remember(uiState.miniPlayerConfig.entryAnimation) {
+                    when (uiState.miniPlayerConfig.entryAnimation) {
+                        MiniEntryAnimation.SLIDE -> slideOutVertically { it / 2 } + fadeOut()
+                        MiniEntryAnimation.FADE -> fadeOut()
+                        MiniEntryAnimation.SCALE -> scaleOut(targetScale = 0.9f) + fadeOut()
+                    }
                 }
 
                 AnimatedVisibility(
@@ -266,8 +273,8 @@ fun AureliaApp(viewModel: MusicViewModel) {
                                     expandProgress.animateTo(
                                         1f,
                                         spring(
-                                            dampingRatio = 0.85f,
-                                            stiffness = Spring.StiffnessMediumLow
+                                            dampingRatio = 0.88f,
+                                            stiffness = 440f
                                         )
                                     )
                                 }
@@ -286,7 +293,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
 
         // Full-Screen Now Playing Sheet
         val currentTrack = uiState.currentTrack
-        if (currentTrack != null && progress > 0.005f) {
+        if (currentTrack != null && isPlayerSheetVisible) {
             FullScreenPlayerSheet(
                 track = currentTrack,
                 isFavorite = uiState.favoriteIds.contains(currentTrack.id),
@@ -301,7 +308,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
                     scope.launch {
                         expandProgress.animateTo(
                             0f,
-                            spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                            spring(dampingRatio = 0.88f, stiffness = 440f)
                         )
                     }
                 },

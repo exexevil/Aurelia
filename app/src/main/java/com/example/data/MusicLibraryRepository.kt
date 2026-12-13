@@ -5,36 +5,49 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
-import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.example.model.AudioTrack
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-@OptIn(FlowPreview::class)
+/**
+ * Pure session-scoped guard ensuring automatic library refreshes occur at most once
+ * per application process/session while permitting explicit manual refreshes.
+ */
+internal class SessionRefreshGuard {
+    private val lock = Any()
+    @Volatile
+    private var initialRefreshConsumed = false
+
+    fun tryConsumeInitialRefresh(): Boolean {
+        if (initialRefreshConsumed) return false
+        return synchronized(lock) {
+            if (initialRefreshConsumed) {
+                false
+            } else {
+                initialRefreshConsumed = true
+                true
+            }
+        }
+    }
+
+    fun hasConsumedInitialRefresh(): Boolean = initialRefreshConsumed
+}
+
 class MusicLibraryRepository(context: Context) {
 
     private val appContext = context.applicationContext
     private val contentResolver: ContentResolver = appContext.contentResolver
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanMutex = Mutex()
+    private val sessionGuard = SessionRefreshGuard()
 
     private val _tracks = MutableStateFlow<List<AudioTrack>>(emptyList())
     val tracks: StateFlow<List<AudioTrack>> = _tracks.asStateFlow()
@@ -42,37 +55,7 @@ class MusicLibraryRepository(context: Context) {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
-    private val syncRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    private var isObserverRegistered = false
-    @Volatile
-    private var isDirty = true
-    @Volatile
-    private var lastSyncTimeMs = 0L
-
     private val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
-
-    private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
-        override fun onChange(selfChange: Boolean) {
-            onChange(selfChange, null)
-        }
-
-        override fun onChange(selfChange: Boolean, uri: Uri?) {
-            isDirty = true
-            syncRequests.tryEmit(Unit)
-        }
-    }
-
-    init {
-        scope.launch {
-            syncRequests
-                .debounce(500L)
-                .collect {
-                    if (hasAudioPermission()) {
-                        performSync(force = false)
-                    }
-                }
-        }
-    }
 
     fun hasAudioPermission(): Boolean {
         val permission = requiredAudioPermission()
@@ -80,61 +63,44 @@ class MusicLibraryRepository(context: Context) {
             PackageManager.PERMISSION_GRANTED
     }
 
-    fun startObserving() {
-        if (!isObserverRegistered && hasAudioPermission()) {
-            try {
-                contentResolver.registerContentObserver(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    true,
-                    mediaObserver
-                )
-                isObserverRegistered = true
-            } catch (_: SecurityException) {
-                isObserverRegistered = false
-            }
-        }
-    }
-
-    fun stopObserving() {
-        if (isObserverRegistered) {
-            contentResolver.unregisterContentObserver(mediaObserver)
-            isObserverRegistered = false
-        }
-    }
-
-    suspend fun refreshOnStartOrResume(force: Boolean = false) {
+    /**
+     * Automatically scans the local MediaStore library at most once per app session.
+     * Subsequent Activity resumes, navigation switches, or player open/close events
+     * never re-trigger automatic scanning.
+     */
+    suspend fun refreshOncePerSession() {
         if (!hasAudioPermission()) {
-            _tracks.value = emptyList()
+            if (_tracks.value.isNotEmpty()) {
+                _tracks.value = emptyList()
+            }
             return
         }
-        startObserving()
-        val now = System.currentTimeMillis()
-        val stale = (now - lastSyncTimeMs) > 45_000L
-        if (force || isDirty || stale || _tracks.value.isEmpty()) {
-            performSync(force = force)
+        if (!sessionGuard.tryConsumeInitialRefresh()) {
+            return
         }
+        performSync()
     }
 
+    /**
+     * Explicit user-initiated rescan (header button, pull-to-refresh, or settings action).
+     * Concurrent manual taps coalesce behind [scanMutex] so duplicate scans never run.
+     */
     suspend fun refreshManual() {
         if (!hasAudioPermission()) return
         AudioArtworkCache.clearNegativeCache()
-        startObserving()
-        performSync(force = true)
+        performSync()
     }
 
-    private suspend fun performSync(force: Boolean) {
+    private suspend fun performSync() {
+        if (scanMutex.isLocked) {
+            // Avoid queuing duplicate overlapping scans if one is already running
+            scanMutex.withLock { return }
+        }
         scanMutex.withLock {
-            if (!force && !isDirty && _tracks.value.isNotEmpty() &&
-                (System.currentTimeMillis() - lastSyncTimeMs) < 1_500L
-            ) {
-                return
-            }
             _isScanning.value = true
             try {
                 val emitInitialBatch = _tracks.value.isEmpty()
                 val queried = queryMediaStoreAudio(emitInitialBatch = emitInitialBatch)
-                isDirty = false
-                lastSyncTimeMs = System.currentTimeMillis()
                 if (queried != _tracks.value) {
                     _tracks.value = queried
                 }
@@ -298,11 +264,6 @@ class MusicLibraryRepository(context: Context) {
 
             result
         }
-
-    fun release() {
-        stopObserving()
-        scope.cancel()
-    }
 
     companion object {
         fun requiredAudioPermission(): String {

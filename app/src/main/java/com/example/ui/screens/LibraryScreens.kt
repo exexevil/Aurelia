@@ -61,6 +61,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,6 +143,12 @@ fun MainAppViewport(
                 onOpenSystemSettings = onOpenSystemSettings,
             )
         } else {
+            val onSongsTrackClick: (AudioTrack) -> Unit = remember(uiState.filteredTracks, viewModel) {
+                { track -> viewModel.playTrack(track, uiState.filteredTracks) }
+            }
+            val onBackInLibrary: () -> Unit = remember(viewModel) {
+                { viewModel.navigateBackInLibrary() }
+            }
             PullToRefreshBox(
                 isRefreshing = uiState.isScanning,
                 onRefresh = viewModel::refreshLibraryManual,
@@ -172,7 +179,7 @@ fun MainAppViewport(
                             isPlaying = uiState.playback.isPlaying,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
-                            onTrackClick = { track -> viewModel.playTrack(track, uiState.filteredTracks) },
+                            onTrackClick = onSongsTrackClick,
                             onRefresh = viewModel::refreshLibraryManual
                         )
 
@@ -184,7 +191,7 @@ fun MainAppViewport(
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
                             onAlbumClick = viewModel::openAlbum,
-                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onBackFromDetail = onBackInLibrary,
                             onTrackClick = viewModel::playTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
@@ -197,7 +204,7 @@ fun MainAppViewport(
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
                             onArtistClick = viewModel::openArtist,
-                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onBackFromDetail = onBackInLibrary,
                             onTrackClick = viewModel::playTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
@@ -211,7 +218,7 @@ fun MainAppViewport(
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
                             onSelectPlaylist = viewModel::openPlaylist,
-                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onBackFromDetail = onBackInLibrary,
                             onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
                             onRenamePlaylist = viewModel::renamePlaylist,
                             onDeletePlaylist = viewModel::deletePlaylist,
@@ -226,7 +233,7 @@ fun MainAppViewport(
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
                             onFolderClick = viewModel::openFolder,
-                            onBackFromDetail = { viewModel.navigateBackInLibrary() },
+                            onBackFromDetail = onBackInLibrary,
                             onTrackClick = viewModel::playTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
@@ -406,12 +413,13 @@ private fun SongsListPage(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(items = tracks, key = { it.id }, contentType = { "track_row" }) { track ->
+            val onItemClick = remember(track.id, onTrackClick) { { onTrackClick(track) } }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
                 imageLoader = imageLoader,
-                onClick = { onTrackClick(track) }
+                onClick = onItemClick
             )
         }
     }
@@ -430,7 +438,9 @@ private fun AlbumsTabPage(
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val selectedAlbum = albums.firstOrNull { it.albumId == selectedAlbumId }
+    val selectedAlbum = remember(albums, selectedAlbumId) {
+        albums.firstOrNull { it.albumId == selectedAlbumId }
+    }
     if (selectedAlbum != null) BackHandler(onBack = onBackFromDetail)
 
     AnimatedContent(
@@ -466,11 +476,18 @@ private fun AlbumsTabPage(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(items = albums, key = { it.albumId }) { group ->
+                    items(
+                        items = albums,
+                        key = { it.albumId },
+                        contentType = { "album_grid_card" }
+                    ) { group ->
+                        val onCardClick = remember(group.albumId, onAlbumClick) {
+                            { onAlbumClick(group.albumId) }
+                        }
                         AlbumGridCard(
                             album = group,
                             imageLoader = imageLoader,
-                            onClick = { onAlbumClick(group.albumId) }
+                            onClick = onCardClick
                         )
                     }
                 }
@@ -505,7 +522,9 @@ private fun FoldersTabPage(
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val selectedFolder = folders.firstOrNull { it.path == selectedFolderPath }
+    val selectedFolder = remember(folders, selectedFolderPath) {
+        folders.firstOrNull { it.path == selectedFolderPath }
+    }
     if (selectedFolder != null) BackHandler(onBack = onBackFromDetail)
 
     AnimatedContent(
@@ -539,8 +558,15 @@ private fun FoldersTabPage(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(items = folders, key = { it.path }) { group ->
-                        FolderRowCard(folder = group, onClick = { onFolderClick(group.path) })
+                    items(
+                        items = folders,
+                        key = { it.path },
+                        contentType = { "folder_row" }
+                    ) { group ->
+                        val onRowClick = remember(group.path, onFolderClick) {
+                            { onFolderClick(group.path) }
+                        }
+                        FolderRowCard(folder = group, onClick = onRowClick)
                     }
                 }
             }
@@ -636,12 +662,13 @@ fun DetailTrackList(
         }
 
         items(items = tracks, key = { it.id }, contentType = { "detail_track_row" }) { track ->
+            val onItemClick = remember(track.id, onTrackClick) { { onTrackClick(track) } }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
                 imageLoader = imageLoader,
-                onClick = { onTrackClick(track) }
+                onClick = onItemClick
             )
         }
     }
