@@ -1,0 +1,134 @@
+name: Android Debug APK Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and install SDK 36.1 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "platforms;android-36.1" \
+            "build-tools;36.0.0"
+
+      - name: Prepare debug signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fallback debug.keystore"
+            fi
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        shell: bash
+        run: chmod +x ./gradlew
+
+      - name: Set up Gradle & Wrapper Validation
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Detect Android application module
+        id: detect_module
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODULE=$(grep -rlE "android\.application|com\.android\.application" --include="build.gradle*" . \
+            | head -n 1 \
+            | sed -E 's|^\./||; s|/build\.gradle(\.kts)?$||; s|/|:|g')
+          if [ -z "$MODULE" ]; then
+            MODULE="app"
+          fi
+          MODULE_DIR="${MODULE//:/\/}"
+          echo "gradle_module=${MODULE}" >> "$GITHUB_OUTPUT"
+          echo "module_dir=${MODULE_DIR}" >> "$GITHUB_OUTPUT"
+          echo "Detected Android application module: :${MODULE} (dir: ${MODULE_DIR})"
+
+      - name: Verify Gradle configuration & Kotlin compilation
+        shell: bash
+        run: ./gradlew ":${{ steps.detect_module.outputs.gradle_module }}:compileDebugKotlin" --no-daemon --stacktrace
+
+      - name: Run unit tests
+        shell: bash
+        run: ./gradlew ":${{ steps.detect_module.outputs.gradle_module }}:testDebugUnitTest" --no-daemon --stacktrace
+
+      - name: Build Debug APK
+        shell: bash
+        run: ./gradlew ":${{ steps.detect_module.outputs.gradle_module }}:assembleDebug" --no-daemon --stacktrace
+
+      - name: Verify generated Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_DIR="${{ steps.detect_module.outputs.module_dir }}/build/outputs/apk/debug"
+          ls -lh "$APK_DIR"
+          APK_COUNT=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | wc -l)
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: No Debug APK found in $APK_DIR" >&2
+            exit 1
+          fi
+          ANALYZER="$(command -v apkanalyzer || true)"
+          if [ -z "$ANALYZER" ] && [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer" ]; then
+            ANALYZER="${ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer"
+          fi
+          if [ -n "$ANALYZER" ]; then
+            for apk in "$APK_DIR"/*.apk; do
+              echo "APK: $apk"
+              "$ANALYZER" manifest application-id "$apk" || true
+            done
+          fi
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumina-debug-apk
+          path: ${{ steps.detect_module.outputs.module_dir }}/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
