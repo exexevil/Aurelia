@@ -123,9 +123,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MODULE=$(grep -rlE "android\.application|com\.android\.application" --include="build.gradle*" . \
+          MODULE=$(find . -mindepth 2 -maxdepth 3 \( -name "build.gradle" -o -name "build.gradle.kts" \) \
+            -exec grep -lE "android\.application|com\.android\.application" {} + \
             | head -n 1 \
-            | sed -E 's|^\./||; s|/build\.gradle(\.kts)?$||; s|/|:|g')
+            | sed -E 's|^\./||; s|/build\.gradle(\.kts)?$||; s|/|:|g' || true)
           if [ -z "$MODULE" ]; then
             MODULE="app"
           fi
