@@ -1,0 +1,6 @@
+{
+  "name": "Lumina",
+  "description": "Offline local music player with real-time speed and pitch control, finger-following gestures, and a Liquid Glass interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

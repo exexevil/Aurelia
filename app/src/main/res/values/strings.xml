@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lumina</string>
+
+    <!-- Navigation & Tabs -->
+    <string name="nav_songs">Songs</string>
+    <string name="nav_albums">Albums</string>
+    <string name="nav_folders">Folders</string>
+
+    <!-- Library & Permissions -->
+    <string name="library_subtitle_count">%1$d tracks • Local Library</string>
+    <string name="search_placeholder">Search songs, artists, albums…</string>
+    <string name="cd_refresh_library">Refresh music library</string>
+    <string name="cd_clear_search">Clear search query</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="permission_title">Access Your Local Music</string>
+    <string name="permission_description">Lumina plays audio files stored on your device and automatically watches for newly added, moved, or deleted tracks.</string>
+    <string name="permission_grant_button">Allow Audio Access</string>
+    <string name="permission_settings_button">Open App Settings</string>
+    <string name="empty_library_title">No Local Audio Found</string>
+    <string name="empty_library_description">Add MP3, FLAC, WAV, AAC, OGG, or M4A tracks to your device Music or Downloads folder, then tap Refresh.</string>
+    <string name="empty_search_title">No Matching Tracks</string>
+    <string name="empty_search_description">Try another song title, artist, or album keyword.</string>
+    <string name="refresh_now">Refresh Library</string>
+    <string name="unknown_artist">Unknown Artist</string>
+    <string name="unknown_album">Unknown Album</string>
+    <string name="track_count_singular">1 track</string>
+    <string name="track_count_plural">%1$d tracks</string>
+
+    <!-- Playback & Controls -->
+    <string name="cd_album_artwork">Album artwork</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_previous_track">Previous track</string>
+    <string name="cd_next_track">Next track</string>
+    <string name="cd_shuffle">Toggle shuffle</string>
+    <string name="cd_repeat">Cycle repeat mode</string>
+    <string name="cd_collapse_player">Collapse player</string>
+    <string name="cd_expand_player">Open full-screen player</string>
+    <string name="cd_audio_lab">Speed and pitch controls</string>
+
+    <!-- Speed & Pitch Engine -->
+    <string name="speed_pitch_title">Speed &amp; Pitch Engine</string>
+    <string name="speed_label">Playback Speed</string>
+    <string name="pitch_label">Pitch Shift</string>
+    <string name="preserve_pitch_label">Independent Pitch Preservation</string>
+    <string name="preserve_pitch_hint">Keep pitch locked while changing speed</string>
+    <string name="reset_speed">Reset</string>
+    <string name="reset_pitch">Reset</string>
+    <string name="reset_all">Reset All</string>
+    <string name="playback_error_missing">Track unavailable or moved — refreshing library</string>
+</resources>
