@@ -183,4 +183,97 @@ class AureliaCustomizationTest {
             )
         )
     }
+
+    @Test
+    fun `folderPathNormalizer unifies MediaStore and SAF keys and prevents name collisions`() {
+        val safEnglish = com.example.data.FolderPathNormalizer.canonicalKeyFromDocumentId(
+            authority = "com.android.externalstorage.documents",
+            documentId = "primary:Music/English"
+        )
+        val msEnglish = com.example.data.FolderPathNormalizer.canonicalKeyFromMediaStore(
+            volumeName = "external_primary",
+            relativePath = "Music/English/",
+            legacyDataDir = null
+        )
+        assertEquals("primary:music/english", safEnglish)
+        assertEquals(safEnglish, msEnglish)
+
+        // Subtree boundary safety: "primary:music" contains "primary:music/bangla"
+        // but must NEVER match "primary:music_videos" or "primary:download/music"
+        assertTrue(com.example.data.FolderPathNormalizer.isSameOrDescendant("primary:music", "primary:music/bangla"))
+        assertFalse(com.example.data.FolderPathNormalizer.isSameOrDescendant("primary:music", "primary:music_videos"))
+        assertFalse(com.example.data.FolderPathNormalizer.isSameOrDescendant("primary:music", "primary:download/music"))
+
+        // SAF track IDs are deterministic and strictly positive
+        val safId1 = com.example.data.FolderPathNormalizer.deterministicSafTrackId(
+            documentUriString = "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2Fsong.mp3",
+            canonicalFileKey = "primary:music/song.mp3"
+        )
+        val safId2 = com.example.data.FolderPathNormalizer.deterministicSafTrackId(
+            documentUriString = "content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2Fsong.mp3",
+            canonicalFileKey = "primary:music/song.mp3"
+        )
+        assertEquals(safId1, safId2)
+        assertTrue(safId1 >= 1_000_000_000_000L)
+        assertEquals("Internal Storage / music / english", com.example.data.FolderPathNormalizer.locationLabelFromKey(safEnglish))
+    }
+
+    @Test
+    fun `folderVisibilityEngine handles toggling OFF and ON, nested folders, deduplication, revoked SAF, and hidden songs`() {
+        val tracks = listOf(
+            com.example.data.TrackVisibilityDescriptor(1L, "primary:music", "anthem.mp3", 4_200_000L, sourceType = com.example.model.TrackSourceType.MEDIA_STORE),
+            // Duplicate physical file discovered by both MediaStore and SAF
+            com.example.data.TrackVisibilityDescriptor(1_000_000_000_001L, "primary:music", "anthem.mp3", 4_200_000L, sourceType = com.example.model.TrackSourceType.DOCUMENT_TREE),
+            com.example.data.TrackVisibilityDescriptor(2L, "primary:music/bangla", "shonar.mp3", 5_100_000L, sourceType = com.example.model.TrackSourceType.MEDIA_STORE),
+            com.example.data.TrackVisibilityDescriptor(3L, "primary:music/english", "horizon.mp3", 3_900_000L, sourceType = com.example.model.TrackSourceType.MEDIA_STORE),
+            com.example.data.TrackVisibilityDescriptor(4L, "primary:podcasts", "episode1.mp3", 9_000_000L, sourceType = com.example.model.TrackSourceType.MEDIA_STORE),
+            com.example.data.TrackVisibilityDescriptor(1_000_000_000_002L, "primary:recordings", "voice_note.m4a", 1_500_000L, sourceType = com.example.model.TrackSourceType.DOCUMENT_TREE),
+        )
+
+        val foldersAllOn = listOf(
+            com.example.model.ManagedFolder("primary:music", "Music", "Internal Storage / Music", isEnabled = true, hasValidPermission = true),
+            com.example.model.ManagedFolder("primary:music/english", "English", "Internal Storage / Music / English", isEnabled = true, hasValidPermission = true),
+            com.example.model.ManagedFolder("primary:podcasts", "Podcasts", "Internal Storage / Podcasts", isEnabled = true, hasValidPermission = true),
+            com.example.model.ManagedFolder("primary:recordings", "Recordings", "Internal Storage / Recordings", isEnabled = true, hasValidPermission = true),
+        )
+
+        // All enabled: 5 unique tracks (duplicate SAF anthem.mp3 deduplicates to MediaStore ID 1)
+        val visibleAll = com.example.data.FolderVisibilityEngine.filterVisibleDescriptors(
+            allTracks = tracks,
+            managedFolders = foldersAllOn,
+            hiddenTrackIds = emptySet()
+        )
+        assertEquals(listOf(1L, 2L, 3L, 4L, 1_000_000_000_002L), visibleAll.map { it.id })
+
+        // Turn parent Music OFF while registered child Music/English stays ON:
+        // Unregistered descendant Music/Bangla hides cleanly, Podcasts & Music/English stay visible
+        val parentOffChildOn = foldersAllOn.map {
+            if (it.folderKey == "primary:music") it.copy(isEnabled = false) else it
+        }
+        val visibleAfterParentOff = com.example.data.FolderVisibilityEngine.filterVisibleDescriptors(
+            allTracks = tracks,
+            managedFolders = parentOffChildOn,
+            hiddenTrackIds = emptySet()
+        )
+        assertEquals(listOf(3L, 4L, 1_000_000_000_002L), visibleAfterParentOff.map { it.id })
+
+        // Revoked SAF permission on Recordings hides SAF-only track 1_000_000_000_002L
+        val revokedSaf = foldersAllOn.map {
+            if (it.folderKey == "primary:recordings") it.copy(hasValidPermission = false) else it
+        }
+        val visibleAfterRevoke = com.example.data.FolderVisibilityEngine.filterVisibleDescriptors(
+            allTracks = tracks,
+            managedFolders = revokedSaf,
+            hiddenTrackIds = emptySet()
+        )
+        assertFalse(visibleAfterRevoke.any { it.id == 1_000_000_000_002L })
+
+        // Individually hidden song (id = 4L) stays hidden even when all folders are ON
+        val visibleWithHidden = com.example.data.FolderVisibilityEngine.filterVisibleDescriptors(
+            allTracks = tracks,
+            managedFolders = foldersAllOn,
+            hiddenTrackIds = setOf(4L)
+        )
+        assertEquals(listOf(1L, 2L, 3L, 1_000_000_000_002L), visibleWithHidden.map { it.id })
+    }
 }

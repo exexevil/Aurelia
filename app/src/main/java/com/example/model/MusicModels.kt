@@ -7,6 +7,17 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import kotlin.math.pow
 
+enum class TrackSourceType {
+    MEDIA_STORE,
+    DOCUMENT_TREE,
+}
+
+enum class FolderSourceType {
+    MEDIA_STORE,
+    DOCUMENT_TREE,
+    BOTH,
+}
+
 @Immutable
 data class AudioTrack(
     val id: Long,
@@ -23,6 +34,13 @@ data class AudioTrack(
     val dateAddedSeconds: Long,
     val dateModifiedSeconds: Long,
     val sizeBytes: Long,
+    val folderKey: String = relativePath.trim('/').lowercase().let {
+        if (it.isEmpty()) "primary:" else "primary:$it"
+    },
+    val displayName: String = title,
+    val fileFingerprint: String = "",
+    val sourceType: TrackSourceType = TrackSourceType.MEDIA_STORE,
+    val treeUri: String? = null,
 ) {
     val formatBadge: String
         get() = when {
@@ -49,6 +67,54 @@ data class AudioTrack(
             .setMediaMetadata(metadata)
             .build()
     }
+}
+
+@Immutable
+data class ManagedFolder(
+    val folderKey: String,
+    val displayName: String,
+    val locationLabel: String,
+    val treeUri: String? = null,
+    val rootDocumentId: String? = null,
+    val sourceType: FolderSourceType = FolderSourceType.MEDIA_STORE,
+    val isEnabled: Boolean = true,
+    val hasValidPermission: Boolean = true,
+    val trackCount: Int = 0,
+    val addedAtMs: Long = 0L,
+    val lastScannedAtMs: Long = 0L,
+)
+
+@Immutable
+data class HiddenTrackInfo(
+    val trackId: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val folderName: String,
+    val folderKey: String,
+    val durationMs: Long,
+    val contentUri: String,
+    val albumArtUri: String,
+    val albumId: Long,
+    val hiddenAtMs: Long,
+) {
+    fun toPreviewAudioTrack(): AudioTrack = AudioTrack(
+        id = trackId,
+        contentUri = Uri.parse(contentUri),
+        title = title,
+        artist = artist,
+        album = album,
+        albumId = albumId,
+        albumArtUri = Uri.parse(albumArtUri),
+        durationMs = durationMs,
+        mimeType = "audio/mpeg",
+        folderName = folderName,
+        relativePath = folderKey.substringAfter(':', folderName),
+        folderKey = folderKey,
+        dateAddedSeconds = 0L,
+        dateModifiedSeconds = 0L,
+        sizeBytes = 0L,
+    )
 }
 
 @Immutable

@@ -35,22 +35,31 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,7 +70,9 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,9 +111,21 @@ fun MainAppViewport(
     onRequestPermission: () -> Unit,
     onOpenSystemSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    isForeground: Boolean = true,
+    onPickSafFolder: () -> Unit = {},
 ) {
     val isSettingsRoot = uiState.activeDestination == NavDestination.SETTINGS
     val inSettingsSubPage = isSettingsRoot && uiState.settingsSubPage != SettingsSubPage.ROOT
+
+    // Hoisted scroll states preserve exact scroll offsets when switching tabs
+    val homeListState = rememberLazyListState()
+    val songsListState = rememberLazyListState()
+    val albumsGridState = rememberLazyGridState()
+    val artistsListState = rememberLazyListState()
+    val playlistsListState = rememberLazyListState()
+    val foldersListState = rememberLazyListState()
+    val favoritesListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
 
     Column(
         modifier = modifier
@@ -114,7 +137,7 @@ fun MainAppViewport(
                 trackCount = uiState.allTracks.size,
                 isScanning = uiState.isScanning,
                 searchQuery = uiState.searchQuery,
-                showSearch = uiState.hasPermission &&
+                showSearch = uiState.hasLibraryAccess &&
                     uiState.allTracks.isNotEmpty() &&
                     uiState.activeDestination == NavDestination.SONGS,
                 onSearchQueryChange = viewModel::updateSearchQuery,
@@ -122,9 +145,10 @@ fun MainAppViewport(
             )
         }
 
-        if (!uiState.hasPermission && !isSettingsRoot) {
+        if (!uiState.hasLibraryAccess && !isSettingsRoot) {
             PermissionPromptCard(
                 onRequestPermission = onRequestPermission,
+                onPickSafFolder = onPickSafFolder,
                 onOpenSettings = onOpenSystemSettings,
                 modifier = Modifier
                     .fillMaxSize()
@@ -141,6 +165,8 @@ fun MainAppViewport(
                 imageLoader = imageLoader,
                 bottomContentPadding = if (inSettingsSubPage) 24.dp else bottomContentPadding,
                 onOpenSystemSettings = onOpenSystemSettings,
+                onPickSafFolder = onPickSafFolder,
+                rootListState = settingsListState,
             )
         } else {
             val onSongsTrackClick: (AudioTrack) -> Unit = remember(uiState.filteredTracks, viewModel) {
@@ -156,7 +182,7 @@ fun MainAppViewport(
             ) {
                 Crossfade(
                     targetState = uiState.activeDestination,
-                    animationSpec = tween(200),
+                    animationSpec = tween(150),
                     label = "destination_crossfade"
                 ) { destination ->
                     when (destination) {
@@ -165,9 +191,12 @@ fun MainAppViewport(
                             favoriteTracks = uiState.favoriteTracks,
                             currentTrack = uiState.currentTrack,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
+                            listState = homeListState,
                             onTrackClick = viewModel::playTrack,
+                            onHideTrack = viewModel::hideTrack,
                             onShuffleAll = viewModel::shuffleAllAndPlay,
                             onRefresh = viewModel::refreshLibraryManual
                         )
@@ -177,9 +206,12 @@ fun MainAppViewport(
                             allTrackCount = uiState.allTracks.size,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
+                            listState = songsListState,
                             onTrackClick = onSongsTrackClick,
+                            onHideTrack = viewModel::hideTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
 
@@ -188,11 +220,14 @@ fun MainAppViewport(
                             selectedAlbumId = uiState.selectedAlbumId,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
+                            gridState = albumsGridState,
                             onAlbumClick = viewModel::openAlbum,
                             onBackFromDetail = onBackInLibrary,
                             onTrackClick = viewModel::playTrack,
+                            onHideTrack = viewModel::hideTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
 
@@ -201,11 +236,14 @@ fun MainAppViewport(
                             selectedArtistName = uiState.selectedArtistName,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
+                            listState = artistsListState,
                             onArtistClick = viewModel::openArtist,
                             onBackFromDetail = onBackInLibrary,
                             onTrackClick = viewModel::playTrack,
+                            onHideTrack = viewModel::hideTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
 
@@ -215,14 +253,17 @@ fun MainAppViewport(
                             selectedPlaylistId = uiState.selectedPlaylistId,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
+                            listState = playlistsListState,
                             onSelectPlaylist = viewModel::openPlaylist,
                             onBackFromDetail = onBackInLibrary,
                             onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
                             onRenamePlaylist = viewModel::renamePlaylist,
                             onDeletePlaylist = viewModel::deletePlaylist,
-                            onTrackClick = viewModel::playTrack
+                            onTrackClick = viewModel::playTrack,
+                            onHideTrack = viewModel::hideTrack,
                         )
 
                         NavDestination.FOLDERS -> FoldersTabPage(
@@ -230,11 +271,14 @@ fun MainAppViewport(
                             selectedFolderPath = uiState.selectedFolderPath,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
+                            listState = foldersListState,
                             onFolderClick = viewModel::openFolder,
                             onBackFromDetail = onBackInLibrary,
                             onTrackClick = viewModel::playTrack,
+                            onHideTrack = viewModel::hideTrack,
                             onRefresh = viewModel::refreshLibraryManual
                         )
 
@@ -242,9 +286,12 @@ fun MainAppViewport(
                             favoriteTracks = uiState.favoriteTracks,
                             currentTrackId = uiState.currentTrack?.id,
                             isPlaying = uiState.playback.isPlaying,
+                            isForeground = isForeground,
                             imageLoader = imageLoader,
                             bottomContentPadding = bottomContentPadding,
-                            onTrackClick = viewModel::playTrack
+                            listState = favoritesListState,
+                            onTrackClick = viewModel::playTrack,
+                            onHideTrack = viewModel::hideTrack,
                         )
 
                         NavDestination.SETTINGS -> Unit
@@ -388,9 +435,12 @@ private fun SongsListPage(
     allTrackCount: Int,
     currentTrackId: Long?,
     isPlaying: Boolean,
+    isForeground: Boolean,
     imageLoader: ImageLoader,
     bottomContentPadding: Dp,
+    listState: LazyListState,
     onTrackClick: (AudioTrack) -> Unit,
+    onHideTrack: (AudioTrack) -> Unit,
     onRefresh: () -> Unit,
 ) {
     if (tracks.isEmpty()) {
@@ -406,6 +456,7 @@ private fun SongsListPage(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("songs_list"),
@@ -414,12 +465,15 @@ private fun SongsListPage(
     ) {
         items(items = tracks, key = { it.id }, contentType = { "track_row" }) { track ->
             val onItemClick = remember(track.id, onTrackClick) { { onTrackClick(track) } }
+            val onHideClick = remember(track.id, onHideTrack) { { onHideTrack(track) } }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
+                isForeground = isForeground,
                 imageLoader = imageLoader,
-                onClick = onItemClick
+                onClick = onItemClick,
+                onHideTrack = onHideClick,
             )
         }
     }
@@ -431,11 +485,14 @@ private fun AlbumsTabPage(
     selectedAlbumId: Long?,
     currentTrackId: Long?,
     isPlaying: Boolean,
+    isForeground: Boolean,
     imageLoader: ImageLoader,
     bottomContentPadding: Dp,
+    gridState: LazyGridState,
     onAlbumClick: (Long) -> Unit,
     onBackFromDetail: () -> Unit,
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
+    onHideTrack: (AudioTrack) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val selectedAlbum = remember(albums, selectedAlbumId) {
@@ -468,6 +525,7 @@ private fun AlbumsTabPage(
                 )
             } else {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 156.dp),
                     modifier = Modifier
                         .fillMaxSize()
@@ -499,10 +557,12 @@ private fun AlbumsTabPage(
                 tracks = album.tracks,
                 currentTrackId = currentTrackId,
                 isPlaying = isPlaying,
+                isForeground = isForeground,
                 imageLoader = imageLoader,
                 bottomContentPadding = bottomContentPadding,
                 onBack = onBackFromDetail,
                 onTrackClick = { track -> onTrackClick(track, album.tracks) },
+                onHideTrack = onHideTrack,
                 onPlayAll = { album.tracks.firstOrNull()?.let { onTrackClick(it, album.tracks) } }
             )
         }
@@ -515,11 +575,14 @@ private fun FoldersTabPage(
     selectedFolderPath: String?,
     currentTrackId: Long?,
     isPlaying: Boolean,
+    isForeground: Boolean,
     imageLoader: ImageLoader,
     bottomContentPadding: Dp,
+    listState: LazyListState,
     onFolderClick: (String) -> Unit,
     onBackFromDetail: () -> Unit,
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
+    onHideTrack: (AudioTrack) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val selectedFolder = remember(folders, selectedFolderPath) {
@@ -552,6 +615,7 @@ private fun FoldersTabPage(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("folders_list"),
@@ -573,14 +637,16 @@ private fun FoldersTabPage(
         } else {
             DetailTrackList(
                 title = folder.name,
-                subtitle = "${folder.path} • ${trackCountLabel(folder.tracks.size)}",
+                subtitle = "${folder.tracks.firstOrNull()?.relativePath ?: folder.path} • ${trackCountLabel(folder.tracks.size)}",
                 tracks = folder.tracks,
                 currentTrackId = currentTrackId,
                 isPlaying = isPlaying,
+                isForeground = isForeground,
                 imageLoader = imageLoader,
                 bottomContentPadding = bottomContentPadding,
                 onBack = onBackFromDetail,
                 onTrackClick = { track -> onTrackClick(track, folder.tracks) },
+                onHideTrack = onHideTrack,
                 onPlayAll = { folder.tracks.firstOrNull()?.let { onTrackClick(it, folder.tracks) } }
             )
         }
@@ -599,6 +665,8 @@ fun DetailTrackList(
     onBack: () -> Unit,
     onTrackClick: (AudioTrack) -> Unit,
     onPlayAll: () -> Unit,
+    isForeground: Boolean = true,
+    onHideTrack: ((AudioTrack) -> Unit)? = null,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -663,12 +731,17 @@ fun DetailTrackList(
 
         items(items = tracks, key = { it.id }, contentType = { "detail_track_row" }) { track ->
             val onItemClick = remember(track.id, onTrackClick) { { onTrackClick(track) } }
+            val onHideClick = remember(track.id, onHideTrack) {
+                onHideTrack?.let { cb -> { cb(track) } }
+            }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
+                isForeground = isForeground,
                 imageLoader = imageLoader,
-                onClick = onItemClick
+                onClick = onItemClick,
+                onHideTrack = onHideClick,
             )
         }
     }
@@ -681,7 +754,11 @@ fun TrackRowCard(
     isPlaying: Boolean,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
+    isForeground: Boolean = true,
+    onHideTrack: (() -> Unit)? = null,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -691,7 +768,7 @@ fun TrackRowCard(
                 accentTint = if (isActive) MaterialTheme.colorScheme.primary else null
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(start = 12.dp, end = if (onHideTrack != null) 4.dp else 12.dp, top = 10.dp, bottom = 10.dp)
             .testTag("track_item_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -710,7 +787,7 @@ fun TrackRowCard(
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.52f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    PlayingPulseIndicator(isPlaying = isPlaying)
+                    PlayingPulseIndicator(isPlaying = isPlaying, isVisible = isForeground)
                 }
             }
         }
@@ -735,7 +812,7 @@ fun TrackRowCard(
             )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
         Column(horizontalAlignment = Alignment.End) {
             Text(
@@ -756,6 +833,52 @@ fun TrackRowCard(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+        }
+
+        if (onHideTrack != null) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("track_menu_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "Options for ${track.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.cd_play)) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onClick()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.hide_song)) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.VisibilityOff, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onHideTrack()
+                        },
+                        modifier = Modifier.testTag("hide_song_menu_${track.id}")
+                    )
+                }
             }
         }
     }
@@ -861,6 +984,7 @@ private fun FolderRowCard(
 @Composable
 private fun PermissionPromptCard(
     onRequestPermission: () -> Unit,
+    onPickSafFolder: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -911,6 +1035,26 @@ private fun PermissionPromptCard(
             ) {
                 Text(
                     text = stringResource(R.string.permission_grant_button),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onPickSafFolder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("pick_saf_folder_permission_button"),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CreateNewFolder,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.choose_music_folder),
                     style = MaterialTheme.typography.labelLarge
                 )
             }

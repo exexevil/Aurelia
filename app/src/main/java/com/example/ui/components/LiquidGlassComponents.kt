@@ -259,9 +259,10 @@ fun TrackArtwork(
 fun PlayingPulseIndicator(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
 ) {
     val color = MaterialTheme.colorScheme.primary
-    if (!isPlaying) {
+    if (!isPlaying || !isVisible) {
         Row(
             modifier = modifier.height(16.dp),
             horizontalArrangement = Arrangement.spacedBy(2.5.dp),

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
@@ -39,7 +42,7 @@ import androidx.compose.material.icons.filled.MusicVideo
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -83,6 +86,8 @@ fun SettingsRouter(
     imageLoader: ImageLoader,
     bottomContentPadding: Dp,
     onOpenSystemSettings: () -> Unit,
+    onPickSafFolder: () -> Unit,
+    rootListState: LazyListState = rememberLazyListState(),
 ) {
     if (uiState.settingsSubPage != SettingsSubPage.ROOT) {
         BackHandler { viewModel.navigateBackInSettings() }
@@ -106,7 +111,29 @@ fun SettingsRouter(
                 uiState = uiState,
                 viewModel = viewModel,
                 bottomContentPadding = bottomContentPadding,
+                listState = rootListState,
                 onOpenSystemSettings = onOpenSystemSettings
+            )
+
+            SettingsSubPage.MANAGE_FOLDERS -> ManageFoldersScreen(
+                folders = uiState.managedFolders,
+                isScanning = uiState.isScanning,
+                onBack = { viewModel.navigateBackInSettings() },
+                onAddFolder = onPickSafFolder,
+                onToggleFolder = viewModel::setManagedFolderEnabled,
+                onEnableAll = { viewModel.setAllManagedFoldersEnabled(true) },
+                onDisableAll = { viewModel.setAllManagedFoldersEnabled(false) },
+                onRescanFolder = viewModel::rescanManagedFolder,
+                onRemoveFolder = viewModel::removeManagedFolder,
+                onRefreshStatuses = viewModel::refreshFolderPermissions,
+            )
+
+            SettingsSubPage.HIDDEN_SONGS -> HiddenSongsScreen(
+                hiddenTracks = uiState.hiddenTracks,
+                imageLoader = imageLoader,
+                onBack = { viewModel.navigateBackInSettings() },
+                onUnhideTrack = viewModel::unhideTrack,
+                onUnhideAll = viewModel::unhideAllTracks,
             )
 
             SettingsSubPage.EQUALIZER -> EqualizerScreen(
@@ -168,6 +195,7 @@ private fun SettingsRootScreen(
     uiState: MusicUiState,
     viewModel: MusicViewModel,
     bottomContentPadding: Dp,
+    listState: LazyListState,
     onOpenSystemSettings: () -> Unit,
 ) {
     var showSpeedSheet by remember { mutableStateOf(false) }
@@ -180,6 +208,7 @@ private fun SettingsRootScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_root_list"),
@@ -265,7 +294,47 @@ private fun SettingsRootScreen(
             }
         }
 
-        // Category 2: Mini Player
+        // Category 2: Music Library Management
+        item {
+            val enabledFolders = remember(uiState.managedFolders) {
+                uiState.managedFolders.count { it.isEnabled }
+            }
+            SettingsCategoryCard(title = stringResource(R.string.settings_cat_library_management)) {
+                SettingsNavRow(
+                    icon = Icons.Filled.FolderOpen,
+                    title = stringResource(R.string.manage_folders_title),
+                    subtitle = if (uiState.managedFolders.isEmpty()) {
+                        stringResource(R.string.manage_folders_subtitle)
+                    } else {
+                        "$enabledFolders of ${uiState.managedFolders.size} folders ON • ${uiState.allTracks.size} tracks visible"
+                    },
+                    onClick = { viewModel.openSettingsSubPage(SettingsSubPage.MANAGE_FOLDERS) },
+                    testTag = "settings_open_manage_folders"
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Filled.VisibilityOff,
+                    title = stringResource(R.string.hidden_songs_title),
+                    subtitle = if (uiState.hiddenTracks.isEmpty()) {
+                        "No individually hidden songs"
+                    } else {
+                        "${uiState.hiddenTracks.size} hidden tracks • Tap to unhide"
+                    },
+                    onClick = { viewModel.openSettingsSubPage(SettingsSubPage.HIDDEN_SONGS) },
+                    testTag = "settings_open_hidden_songs"
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Filled.Refresh,
+                    title = "Rescan Local Audio Library",
+                    subtitle = "${uiState.allTracks.size} active tracks • Folder toggles preserved",
+                    onClick = viewModel::refreshLibraryManual,
+                    testTag = "settings_rescan_library"
+                )
+            }
+        }
+
+        // Category 3: Mini Player
         item {
             SettingsCategoryCard(title = stringResource(R.string.settings_cat_mini_player)) {
                 SettingsNavRow(
@@ -278,7 +347,7 @@ private fun SettingsRootScreen(
             }
         }
 
-        // Category 3: Appearance & Personalization
+        // Category 4: Appearance & Personalization
         item {
             SettingsCategoryCard(title = stringResource(R.string.settings_cat_appearance)) {
                 SettingsNavRow(
@@ -299,17 +368,9 @@ private fun SettingsRootScreen(
             }
         }
 
-        // Category 4: General Settings
+        // Category 5: General Settings
         item {
             SettingsCategoryCard(title = stringResource(R.string.settings_cat_general)) {
-                SettingsNavRow(
-                    icon = Icons.Filled.Refresh,
-                    title = "Rescan Local Audio Library",
-                    subtitle = "${uiState.allTracks.size} offline tracks indexed",
-                    onClick = viewModel::refreshLibraryManual,
-                    testTag = "settings_rescan_library"
-                )
-                SettingsDivider()
                 SettingsNavRow(
                     icon = Icons.Filled.Security,
                     title = "Permissions & System Info",

@@ -10,6 +10,7 @@ import androidx.media3.common.Player
 import com.example.AureliaApplication
 import com.example.data.AppIconManager
 import com.example.data.AudioSettingsRepository
+import com.example.data.FolderVisibilityEngine
 import com.example.data.MusicLibraryRepository
 import com.example.model.AlbumGroup
 import com.example.model.AppIconCatalog
@@ -22,6 +23,8 @@ import com.example.model.CustomEqPreset
 import com.example.model.EqualizerSettings
 import com.example.model.FolderGroup
 import com.example.model.HardwareEqCapabilities
+import com.example.model.HiddenTrackInfo
+import com.example.model.ManagedFolder
 import com.example.model.MiniPlayerConfig
 import com.example.model.MiniPlayerPreset
 import com.example.model.NavConfig
@@ -49,6 +52,8 @@ import java.util.UUID
 
 enum class SettingsSubPage {
     ROOT,
+    MANAGE_FOLDERS,
+    HIDDEN_SONGS,
     EQUALIZER,
     MINI_PLAYER,
     NAVIGATION,
@@ -57,16 +62,20 @@ enum class SettingsSubPage {
 
 @Immutable
 private data class IndexedLibrary(
-    val tracks: List<AudioTrack> = emptyList(),
-    val trackById: Map<Long, AudioTrack> = emptyMap(),
+    val visibleTracks: List<AudioTrack> = emptyList(),
+    val allTrackById: Map<Long, AudioTrack> = emptyMap(),
     val albums: List<AlbumGroup> = emptyList(),
     val artists: List<ArtistGroup> = emptyList(),
     val folders: List<FolderGroup> = emptyList(),
+    val managedFolders: List<ManagedFolder> = emptyList(),
+    val hiddenTracks: List<HiddenTrackInfo> = emptyList(),
+    val hiddenTrackIds: Set<Long> = emptySet(),
 )
 
 @Immutable
 data class MusicUiState(
     val hasPermission: Boolean = false,
+    val hasSafFolders: Boolean = false,
     val isScanning: Boolean = false,
     val searchQuery: String = "",
     val activeDestination: NavDestination = NavDestination.SONGS,
@@ -80,6 +89,9 @@ data class MusicUiState(
     val albums: List<AlbumGroup> = emptyList(),
     val artists: List<ArtistGroup> = emptyList(),
     val folders: List<FolderGroup> = emptyList(),
+    val managedFolders: List<ManagedFolder> = emptyList(),
+    val hiddenTracks: List<HiddenTrackInfo> = emptyList(),
+    val hiddenTrackIds: Set<Long> = emptySet(),
     val favoriteIds: Set<Long> = emptySet(),
     val favoriteTracks: List<AudioTrack> = emptyList(),
     val playlists: List<UserPlaylist> = emptyList(),
@@ -92,7 +104,10 @@ data class MusicUiState(
     val navConfig: NavConfig = NavConfig(),
     val appIconConfig: AppIconConfig = AppIconConfig(),
     val statusMessage: String? = null,
-)
+) {
+    val hasLibraryAccess: Boolean
+        get() = hasPermission || hasSafFolders || managedFolders.isNotEmpty() || allTracks.isNotEmpty()
+}
 
 private data class TransientUiState(
     val hasPermission: Boolean = false,
@@ -142,8 +157,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Separate high-frequency playback timeline stream so 250ms ticks ONLY recompose
-     * tiny progress bars / time labels instead of the entire UI tree.
+     * High-frequency playback timeline stream isolated from [uiState] so 250ms ticks
+     * only recompose tiny progress bars / time labels instead of the entire UI tree.
      */
     val playbackPosition: StateFlow<PlaybackPositionState> = playbackController.positionState
 
@@ -152,61 +167,84 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val _searchQuery = MutableStateFlow("")
 
-    // Pre-index albums, artists, folders, and O(1) track lookup map on Dispatchers.Default
-    // ONLY when the scanned library actually changes.
-    private val indexedLibraryFlow: StateFlow<IndexedLibrary> = libraryRepository.tracks
-        .map { tracks ->
-            val trackById = HashMap<Long, AudioTrack>(tracks.size)
-            tracks.forEach { trackById[it.id] = it }
+    // Reactive Room-backed indexing + FolderVisibilityEngine filtering on Dispatchers.Default.
+    // Recomputes ONLY when cached tracks, folder ON/OFF toggles, or hidden songs change.
+    private val indexedLibraryFlow: StateFlow<IndexedLibrary> = combine(
+        libraryRepository.cachedTracksFlow,
+        libraryRepository.managedFoldersFlow,
+        libraryRepository.hiddenTracksFlow,
+        libraryRepository.excludedMediaStoreKeysFlow,
+    ) { allCachedTracks, managedFolders, hiddenTracks, excludedKeys ->
+        val allTrackById = HashMap<Long, AudioTrack>(allCachedTracks.size)
+        allCachedTracks.forEach { allTrackById[it.id] = it }
 
-            val albums = tracks
-                .groupBy { it.albumId }
-                .values
-                .map { groupTracks ->
-                    val first = groupTracks.first()
-                    AlbumGroup(
-                        albumId = first.albumId,
-                        name = first.album,
-                        artist = first.artist,
-                        albumArtUri = first.albumArtUri,
-                        sampleTrackUri = first.contentUri,
-                        tracks = groupTracks.sortedBy { it.title.lowercase() }
-                    )
-                }
-                .sortedBy { it.name.lowercase() }
+        val hiddenIds = hiddenTracks.mapTo(HashSet(hiddenTracks.size)) { it.trackId }
+        val visibleTracks = FolderVisibilityEngine.filterVisibleTracks(
+            allTracks = allCachedTracks,
+            managedFolders = managedFolders,
+            hiddenTrackIds = hiddenIds,
+            excludedMediaStoreKeys = excludedKeys,
+        )
 
-            val artists = tracks
-                .groupBy { it.artist }
-                .map { (artistName, artistTracks) ->
-                    ArtistGroup(
-                        name = artistName,
-                        albumCount = artistTracks.map { it.albumId }.distinct().size,
-                        tracks = artistTracks.sortedBy { it.title.lowercase() }
-                    )
-                }
-                .sortedBy { it.name.lowercase() }
-
-            val folders = tracks
-                .groupBy { it.relativePath }
-                .values
-                .map { groupTracks ->
-                    val first = groupTracks.first()
-                    FolderGroup(
-                        path = first.relativePath,
-                        name = first.folderName,
-                        tracks = groupTracks.sortedBy { it.title.lowercase() }
-                    )
-                }
-                .sortedBy { it.name.lowercase() }
-
-            IndexedLibrary(
-                tracks = tracks,
-                trackById = trackById,
-                albums = albums,
-                artists = artists,
-                folders = folders,
-            )
+        val folderCounts = FolderVisibilityEngine.computeFolderTrackCounts(
+            allTracks = allCachedTracks,
+            managedFolders = managedFolders,
+        )
+        val enrichedFolders = managedFolders.map { folder ->
+            folder.copy(trackCount = folderCounts[folder.folderKey] ?: folder.trackCount)
         }
+
+        val albums = visibleTracks
+            .groupBy { it.albumId }
+            .values
+            .map { groupTracks ->
+                val first = groupTracks.first()
+                AlbumGroup(
+                    albumId = first.albumId,
+                    name = first.album,
+                    artist = first.artist,
+                    albumArtUri = first.albumArtUri,
+                    sampleTrackUri = first.contentUri,
+                    tracks = groupTracks.sortedBy { it.title.lowercase() }
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+        val artists = visibleTracks
+            .groupBy { it.artist }
+            .map { (artistName, artistTracks) ->
+                ArtistGroup(
+                    name = artistName,
+                    albumCount = artistTracks.map { it.albumId }.distinct().size,
+                    tracks = artistTracks.sortedBy { it.title.lowercase() }
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+        val folders = visibleTracks
+            .groupBy { it.folderKey }
+            .values
+            .map { groupTracks ->
+                val first = groupTracks.first()
+                FolderGroup(
+                    path = first.folderKey,
+                    name = first.folderName,
+                    tracks = groupTracks.sortedBy { it.title.lowercase() }
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+        IndexedLibrary(
+            visibleTracks = visibleTracks,
+            allTrackById = allTrackById,
+            albums = albums,
+            artists = artists,
+            folders = folders,
+            managedFolders = enrichedFolders,
+            hiddenTracks = hiddenTracks,
+            hiddenTrackIds = hiddenIds,
+        )
+    }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), IndexedLibrary())
 
@@ -217,9 +255,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     ) { indexed, rawQuery ->
         val query = rawQuery.trim()
         if (query.isEmpty()) {
-            indexed.tracks
+            indexed.visibleTracks
         } else {
-            indexed.tracks.filter { track ->
+            indexed.visibleTracks.filter { track ->
                 track.title.contains(query, ignoreCase = true) ||
                     track.artist.contains(query, ignoreCase = true) ||
                     track.album.contains(query, ignoreCase = true) ||
@@ -254,7 +292,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepository.favoriteIdsFlow,
         settingsRepository.playlistsFlow,
     ) { indexed, favorites, playlists ->
-        val favTracks = indexed.tracks.filter { favorites.contains(it.id) }
+        val favTracks = indexed.visibleTracks.filter { favorites.contains(it.id) }
         UserCollectionsBundle(favorites, favTracks, playlists)
     }.flowOn(Dispatchers.Default)
 
@@ -266,8 +304,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         customizationFlow,
     ) { transient, lib, playback, settings, custom ->
         val indexed = lib.indexed
+        // Keep currentTrack resolved from allTrackById so active playback stays uninterrupted
+        // even if the user disables that track's folder or hides it from browsing.
         val activeTrack = playback.currentMediaId?.toLongOrNull()?.let { id ->
-            indexed.trackById[id]
+            indexed.allTrackById[id]
         }
         val visibleDestinations = custom.navConfig.visibleItems.map { it.destination }
         val safeDestination = if (visibleDestinations.contains(transient.activeDestination)) {
@@ -278,6 +318,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         MusicUiState(
             hasPermission = transient.hasPermission,
+            hasSafFolders = indexed.managedFolders.any { it.treeUri != null && it.hasValidPermission },
             isScanning = lib.isScanning,
             searchQuery = lib.searchQuery,
             activeDestination = safeDestination,
@@ -286,11 +327,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             selectedArtistName = transient.selectedArtistName?.takeIf { n -> indexed.artists.any { it.name == n } },
             selectedFolderPath = transient.selectedFolderPath?.takeIf { p -> indexed.folders.any { it.path == p } },
             selectedPlaylistId = transient.selectedPlaylistId,
-            allTracks = indexed.tracks,
+            allTracks = indexed.visibleTracks,
             filteredTracks = lib.filteredTracks,
             albums = indexed.albums,
             artists = indexed.artists,
             folders = indexed.folders,
+            managedFolders = indexed.managedFolders,
+            hiddenTracks = indexed.hiddenTracks,
+            hiddenTrackIds = indexed.hiddenTrackIds,
             currentTrack = activeTrack,
             playback = playback,
             settings = settings,
@@ -313,16 +357,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = MusicUiState(hasPermission = libraryRepository.hasAudioPermission())
+        initialValue = MusicUiState(
+            hasPermission = libraryRepository.hasAudioPermission(),
+            hasSafFolders = libraryRepository.hasAnyPersistedSafFolders(),
+        )
     )
 
     init {
         playbackController.connect()
         viewModelScope.launch {
             settingsRepository.migrateLegacyIfNeeded()
-            if (libraryRepository.hasAudioPermission()) {
-                libraryRepository.refreshOncePerSession()
-            }
+            libraryRepository.refreshOncePerSession()
         }
     }
 
@@ -332,10 +377,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onPermissionUpdated(granted: Boolean) {
         _transientState.update { it.copy(hasPermission = granted) }
-        if (granted) {
-            viewModelScope.launch {
-                libraryRepository.refreshOncePerSession()
-            }
+        viewModelScope.launch {
+            libraryRepository.refreshOncePerSession()
         }
     }
 
@@ -344,9 +387,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _transientState.update { it.copy(hasPermission = granted) }
         if (granted) {
             playbackController.connect()
-            viewModelScope.launch {
-                libraryRepository.refreshOncePerSession()
-            }
+        }
+        viewModelScope.launch {
+            libraryRepository.refreshOncePerSession()
         }
     }
 
@@ -357,20 +400,94 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- Folder Visibility & Hidden Songs ----
+
+    fun addSafFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val result = libraryRepository.addSafFolder(treeUri)
+            if (!result.permissionGranted) {
+                postMessage("Permission could not be persisted for \"${result.folderName}\"")
+            } else if (result.alreadyManaged) {
+                postMessage("Updated \"${result.folderName}\" (${result.detectedTracks} songs • ON)")
+            } else {
+                postMessage("Added \"${result.folderName}\" (${result.detectedTracks} songs • ON)")
+            }
+        }
+    }
+
+    fun setManagedFolderEnabled(folderKey: String, enabled: Boolean) {
+        viewModelScope.launch {
+            libraryRepository.setFolderEnabled(folderKey, enabled)
+        }
+    }
+
+    fun setAllManagedFoldersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            libraryRepository.setAllFoldersEnabled(enabled)
+            postMessage(if (enabled) "All folders enabled" else "All folders disabled")
+        }
+    }
+
+    fun rescanManagedFolder(folderKey: String) {
+        viewModelScope.launch {
+            val count = libraryRepository.rescanSingleFolder(folderKey)
+            postMessage("Rescanned folder • $count audio files detected")
+        }
+    }
+
+    fun removeManagedFolder(folderKey: String, displayName: String) {
+        viewModelScope.launch {
+            libraryRepository.removeManagedFolder(folderKey)
+            postMessage("Removed \"$displayName\" from Aurelia (device files untouched)")
+        }
+    }
+
+    fun refreshFolderPermissions() {
+        viewModelScope.launch {
+            libraryRepository.refreshFolderPermissions()
+        }
+    }
+
+    fun hideTrack(track: AudioTrack) {
+        viewModelScope.launch {
+            libraryRepository.hideTrack(track)
+            postMessage("Hid \"${track.title}\" — Manage in Settings → Hidden Songs")
+        }
+    }
+
+    fun unhideTrack(trackId: Long) {
+        viewModelScope.launch {
+            libraryRepository.unhideTrack(trackId)
+            postMessage("Song restored to library")
+        }
+    }
+
+    fun unhideAllTracks() {
+        viewModelScope.launch {
+            libraryRepository.unhideAllTracks()
+            postMessage("All hidden songs restored")
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
     }
 
     fun selectDestination(destination: NavDestination) {
-        _transientState.update {
-            it.copy(
-                activeDestination = destination,
-                settingsSubPage = if (destination == NavDestination.SETTINGS) SettingsSubPage.ROOT else it.settingsSubPage,
-                selectedAlbumId = null,
-                selectedArtistName = null,
-                selectedFolderPath = null,
-                selectedPlaylistId = null,
-            )
+        _transientState.update { current ->
+            if (current.activeDestination == destination) {
+                // Re-tapping active tab cleanly pops back to that tab's root
+                current.copy(
+                    settingsSubPage = if (destination == NavDestination.SETTINGS) SettingsSubPage.ROOT else current.settingsSubPage,
+                    selectedAlbumId = if (destination == NavDestination.ALBUMS) null else current.selectedAlbumId,
+                    selectedArtistName = if (destination == NavDestination.ARTISTS) null else current.selectedArtistName,
+                    selectedFolderPath = if (destination == NavDestination.FOLDERS) null else current.selectedFolderPath,
+                    selectedPlaylistId = if (destination == NavDestination.PLAYLISTS) null else current.selectedPlaylistId,
+                )
+            } else {
+                // Switching tabs preserves scroll & detail state across navigation
+                current.copy(activeDestination = destination)
+            }
         }
     }
 
@@ -401,19 +518,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun navigateBackInLibrary(): Boolean {
         val current = _transientState.value
         return when {
-            current.selectedAlbumId != null -> {
+            current.activeDestination == NavDestination.ALBUMS && current.selectedAlbumId != null -> {
                 _transientState.update { it.copy(selectedAlbumId = null) }
                 true
             }
-            current.selectedArtistName != null -> {
+            current.activeDestination == NavDestination.ARTISTS && current.selectedArtistName != null -> {
                 _transientState.update { it.copy(selectedArtistName = null) }
                 true
             }
-            current.selectedFolderPath != null -> {
+            current.activeDestination == NavDestination.FOLDERS && current.selectedFolderPath != null -> {
                 _transientState.update { it.copy(selectedFolderPath = null) }
                 true
             }
-            current.selectedPlaylistId != null -> {
+            current.activeDestination == NavDestination.PLAYLISTS && current.selectedPlaylistId != null -> {
                 _transientState.update { it.copy(selectedPlaylistId = null) }
                 true
             }

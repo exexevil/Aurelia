@@ -118,8 +118,16 @@ fun AureliaApp(viewModel: MusicViewModel) {
         }
     }
 
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.addSafFolder(treeUri)
+        }
+    }
+
     LaunchedEffect(Unit) {
-        if (!uiState.hasPermission) {
+        if (!uiState.hasPermission && !uiState.hasSafFolders) {
             audioPermissionLauncher.launch(audioPermission)
         }
     }
@@ -180,6 +188,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
         val density = LocalDensity.current
         val dragHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
         val isPlayerSheetVisible by remember { derivedStateOf { expandProgress.value > 0.002f } }
+        val isPlayerSheetOpaque by remember { derivedStateOf { expandProgress.value > 0.98f } }
         val hasActiveTrack = uiState.currentTrack != null
         val miniBarAllowance = if (hasActiveTrack && !inSettingsSubPage) {
             (uiState.miniPlayerConfig.heightDp + uiState.miniPlayerConfig.bottomSpacingDp).dp
@@ -191,7 +200,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
 
         LiquidGlassAmbientBackdrop(
             isPlaying = uiState.playback.isPlaying,
-            isForeground = isForeground
+            isForeground = isForeground && !isPlayerSheetOpaque
         )
 
         Box(
@@ -210,7 +219,9 @@ fun AureliaApp(viewModel: MusicViewModel) {
                 viewModel = viewModel,
                 imageLoader = imageLoader,
                 bottomContentPadding = bottomPadding,
+                isForeground = isForeground && !isPlayerSheetOpaque,
                 onRequestPermission = { audioPermissionLauncher.launch(audioPermission) },
+                onPickSafFolder = { folderPickerLauncher.launch(null) },
                 onOpenSystemSettings = {
                     val intent = Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -319,6 +330,7 @@ fun AureliaApp(viewModel: MusicViewModel) {
                 onToggleShuffle = viewModel::toggleShuffle,
                 onCycleRepeat = viewModel::cycleRepeatMode,
                 onToggleFavorite = { viewModel.toggleFavorite(currentTrack.id) },
+                onHideTrack = { viewModel.hideTrack(currentTrack) },
                 onAddToPlaylist = { pid -> viewModel.addTrackToPlaylist(pid, currentTrack.id) },
                 onCreatePlaylistWithTrack = { name -> viewModel.createPlaylist(name, currentTrack.id) },
                 onOpenEqualizer = {

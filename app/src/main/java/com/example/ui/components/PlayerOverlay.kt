@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -160,6 +161,7 @@ fun FullScreenPlayerSheet(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onHideTrack: () -> Unit,
     onAddToPlaylist: (String) -> Unit,
     onCreatePlaylistWithTrack: (String) -> Unit,
     onOpenEqualizer: () -> Unit,
@@ -354,6 +356,7 @@ fun FullScreenPlayerSheet(
                     onCollapse = onCollapse,
                     onOpenSpeedSheet = { showSpeedSheet = true },
                     onOpenPitchSheet = { showPitchSheet = true },
+                    onHideTrack = onHideTrack,
                     onResetAllTuning = onResetAllTuning,
                 )
 
@@ -530,6 +533,7 @@ private fun PlayerTopBar(
     onCollapse: () -> Unit,
     onOpenSpeedSheet: () -> Unit,
     onOpenPitchSheet: () -> Unit,
+    onHideTrack: () -> Unit,
     onResetAllTuning: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -668,6 +672,27 @@ private fun PlayerTopBar(
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.hide_song),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.VisibilityOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onHideTrack()
+                        },
+                        modifier = Modifier.testTag("player_hide_song")
+                    )
 
                     DropdownMenuItem(
                         text = {

@@ -116,4 +116,30 @@
     <string name="restore_original_icon">Restore Original Icon</string>
     <string name="import_gallery_image">Import From Gallery</string>
     <string name="pin_custom_shortcut">Pin Custom Icon Shortcut</string>
+
+    <!-- Music Library Management & Folder Visibility -->
+    <string name="settings_cat_library_management">Music Library Management</string>
+    <string name="manage_folders_title">Manage Music Folders</string>
+    <string name="manage_folders_subtitle">Toggle which folders appear in your Aurelia library</string>
+    <string name="add_folder">Add Folder</string>
+    <string name="choose_music_folder">Choose Music Folder</string>
+    <string name="enable_all_folders">Enable All Folders</string>
+    <string name="disable_all_folders">Disable All Folders</string>
+    <string name="rescan_selected_folder">Rescan Selected Folder</string>
+    <string name="view_folder_info">View Folder Information</string>
+    <string name="remove_folder_management">Remove Folder From Management</string>
+    <string name="regrant_folder_access">Re-grant Folder Access</string>
+    <string name="refresh_folder_statuses">Refresh Folder Statuses</string>
+    <string name="folder_access_revoked">Access revoked — Tap to re-grant</string>
+    <string name="empty_folders_title">No Folders Registered</string>
+    <string name="empty_folders_description">Tap Add Folder to pick a music directory using Android storage access. Files on your device are never deleted when toggled off.</string>
+
+    <!-- Individual Song Hiding -->
+    <string name="hidden_songs_title">Hidden Songs</string>
+    <string name="hidden_songs_subtitle">Restore individually hidden tracks anytime</string>
+    <string name="hide_song">Hide Song</string>
+    <string name="unhide_song">Unhide</string>
+    <string name="unhide_all_songs">Unhide All</string>
+    <string name="empty_hidden_songs_title">No Hidden Songs</string>
+    <string name="empty_hidden_songs_description">Use the menu on any song to hide it from Aurelia browsing without deleting the file.</string>
 </resources>

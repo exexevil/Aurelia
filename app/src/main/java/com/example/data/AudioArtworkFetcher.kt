@@ -182,21 +182,23 @@ class AudioArtworkFetcher(
             }
         }
 
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(data.albumArtUri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            }
-            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = AudioArtworkCache.calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetPx, targetPx)
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
+        if (data.albumId > 0L) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(data.albumArtUri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, opts)?.let { return it }
+                    BitmapFactory.decodeStream(stream, null, bounds)
                 }
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = AudioArtworkCache.calculateInSampleSize(bounds.outWidth, bounds.outHeight, targetPx, targetPx)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    context.contentResolver.openInputStream(data.albumArtUri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)?.let { return it }
+                    }
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
 
         val retriever = MediaMetadataRetriever()

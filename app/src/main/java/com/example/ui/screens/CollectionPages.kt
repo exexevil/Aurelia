@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,6 +74,9 @@ fun HomeDestinationPage(
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
     onShuffleAll: () -> Unit,
     onRefresh: () -> Unit,
+    isForeground: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    onHideTrack: ((AudioTrack) -> Unit)? = null,
 ) {
     if (allTracks.isEmpty()) {
         EmptyLibraryCard(
@@ -90,6 +95,7 @@ fun HomeDestinationPage(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("home_feed_list"),
@@ -237,12 +243,17 @@ fun HomeDestinationPage(
             val onItemClick = remember(track.id, recentTracks, onTrackClick) {
                 { onTrackClick(track, recentTracks) }
             }
+            val onHideClick = remember(track.id, onHideTrack) {
+                onHideTrack?.let { cb -> { cb(track) } }
+            }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrack?.id,
                 isPlaying = isPlaying && track.id == currentTrack?.id,
+                isForeground = isForeground,
                 imageLoader = imageLoader,
-                onClick = onItemClick
+                onClick = onItemClick,
+                onHideTrack = onHideClick,
             )
         }
     }
@@ -260,6 +271,9 @@ fun ArtistsDestinationPage(
     onBackFromDetail: () -> Unit,
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
     onRefresh: () -> Unit,
+    isForeground: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    onHideTrack: ((AudioTrack) -> Unit)? = null,
 ) {
     val selected = remember(artists, selectedArtistName) {
         artists.firstOrNull { it.name == selectedArtistName }
@@ -272,10 +286,12 @@ fun ArtistsDestinationPage(
             tracks = selected.tracks,
             currentTrackId = currentTrackId,
             isPlaying = isPlaying,
+            isForeground = isForeground,
             imageLoader = imageLoader,
             bottomContentPadding = bottomContentPadding,
             onBack = onBackFromDetail,
             onTrackClick = { onTrackClick(it, selected.tracks) },
+            onHideTrack = onHideTrack,
             onPlayAll = { selected.tracks.firstOrNull()?.let { onTrackClick(it, selected.tracks) } }
         )
         return
@@ -294,6 +310,7 @@ fun ArtistsDestinationPage(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("artists_list"),
@@ -359,6 +376,9 @@ fun FavoritesDestinationPage(
     imageLoader: ImageLoader,
     bottomContentPadding: Dp,
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
+    isForeground: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    onHideTrack: ((AudioTrack) -> Unit)? = null,
 ) {
     if (favoriteTracks.isEmpty()) {
         Box(
@@ -399,6 +419,7 @@ fun FavoritesDestinationPage(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("favorites_list"),
@@ -413,12 +434,17 @@ fun FavoritesDestinationPage(
             val onItemClick = remember(track.id, favoriteTracks, onTrackClick) {
                 { onTrackClick(track, favoriteTracks) }
             }
+            val onHideClick = remember(track.id, onHideTrack) {
+                onHideTrack?.let { cb -> { cb(track) } }
+            }
             TrackRowCard(
                 track = track,
                 isActive = track.id == currentTrackId,
                 isPlaying = isPlaying && track.id == currentTrackId,
+                isForeground = isForeground,
                 imageLoader = imageLoader,
-                onClick = onItemClick
+                onClick = onItemClick,
+                onHideTrack = onHideClick,
             )
         }
     }
@@ -439,6 +465,9 @@ fun PlaylistsDestinationPage(
     onRenamePlaylist: (String, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onTrackClick: (AudioTrack, List<AudioTrack>) -> Unit,
+    isForeground: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    onHideTrack: ((AudioTrack) -> Unit)? = null,
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
@@ -458,16 +487,19 @@ fun PlaylistsDestinationPage(
             tracks = tracks,
             currentTrackId = currentTrackId,
             isPlaying = isPlaying,
+            isForeground = isForeground,
             imageLoader = imageLoader,
             bottomContentPadding = bottomContentPadding,
             onBack = onBackFromDetail,
             onTrackClick = { onTrackClick(it, tracks) },
+            onHideTrack = onHideTrack,
             onPlayAll = { tracks.firstOrNull()?.let { onTrackClick(it, tracks) } }
         )
         return
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("playlists_list"),
